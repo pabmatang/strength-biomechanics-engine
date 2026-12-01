@@ -375,6 +375,19 @@ export interface BiomechanicsAnalysisResponse {
   joints_stretch?: Record<string, [number, number]>;
   joints_peak?: Record<string, [number, number]>;
   alignment_frames?: AlignmentFrame[];
+  analysis_quality?: 'sufficient' | 'insufficient' | string;
+  quality_reason?: string | null;
+  person_present_ratio?: number;
+  radiography?: {
+    stretch_frame_idx: number;
+    peak_frame_idx: number;
+    stretch_timestamp_sec: number;
+    peak_timestamp_sec: number;
+    stretch_snapshot_b64?: string | null;
+    peak_snapshot_b64?: string | null;
+    stretch_lever_pct?: { primary_pct: number; secondary_pct: number };
+    peak_lever_pct?: { primary_pct: number; secondary_pct: number };
+  } | null;
   timings?: PipelineTimings;
   timeline_cues?: TimelineCue[];
   alignment_and_discomfort?: AlignmentAndDiscomfort;

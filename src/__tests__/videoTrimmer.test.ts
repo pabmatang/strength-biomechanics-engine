@@ -1,4 +1,13 @@
 import { describe, it, expect } from 'vitest';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  RecordingGuideCard,
+  InsufficientQualityCard,
+  RECORDING_GUIDE_STORAGE_KEY,
+  readGuideDismissed,
+  writeGuideDismissed,
+} from '../components/RecordingGuideCard';
 import {
   computeSlidingTrimWindow,
   clampPlayerTimeToTrim,
@@ -87,5 +96,43 @@ describe('40s Sliding-Window Video Trimmer', () => {
     expect(seekToRelative(11.5)).toBeCloseTo(20.9, 2);
     expect(seekToRelative(-3.0)).toBeCloseTo(9.4, 2);
     expect(seekToRelative(99.0)).toBeCloseTo(23.0, 2);
+  });
+
+  it('shows RecordingGuideCard, persists "No volver a mostrar" in localStorage, and supports reopen', () => {
+    const store: Record<string, string> = {};
+    const mockStorage = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v; },
+      removeItem: (k: string) => { delete store[k]; },
+    };
+
+    expect(readGuideDismissed(mockStorage)).toBe(false);
+    const html = renderToStaticMarkup(
+      React.createElement(RecordingGuideCard, { visible: true, onDismiss: () => {} })
+    );
+    expect(html).toContain('Ángulo ideal');
+    expect(html).toContain('Recorte limpio');
+    expect(html).toContain('No volver a mostrar');
+
+    writeGuideDismissed(true, mockStorage);
+    expect(store[RECORDING_GUIDE_STORAGE_KEY]).toBe('1');
+    expect(readGuideDismissed(mockStorage)).toBe(true);
+
+    const hiddenHtml = renderToStaticMarkup(
+      React.createElement(RecordingGuideCard, { visible: false, onDismiss: () => {} })
+    );
+    expect(hiddenHtml).toBe('');
+  });
+
+  it('renders InsufficientQualityCard with "Ajustar recorte y reintentar" and no fake RIR cards', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(InsufficientQualityCard, {
+        reason: 'No se detecta suficiente parte de la serie o el inicio incluye demasiado tiempo sin persona en plano.',
+        onAdjustTrimAndRetry: () => {},
+      })
+    );
+    expect(html).toContain('Ajustar recorte y reintentar');
+    expect(html).toContain('No se detecta suficiente parte de la serie');
+    expect(html).not.toContain('RIR 4+');
   });
 });

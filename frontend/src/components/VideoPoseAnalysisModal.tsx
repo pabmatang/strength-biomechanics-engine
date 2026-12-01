@@ -1,5 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
+  RecordingGuideCard,
+  InsufficientQualityCard,
+  readGuideDismissed,
+  writeGuideDismissed,
+} from './RecordingGuideCard';
+import {
   X,
   Video,
   Play,
@@ -691,12 +697,13 @@ const SingleSnapshotCanvas: React.FC<{
 
           const dSh = Math.abs(pSh.x - loadX);
           const dEl = pEl ? Math.abs(pEl.x - loadX) : 0;
-          const totD = dSh + dEl;
+          const eps = Math.max(8, canvas.width * 0.04);
+          const totD = dSh + dEl + 2 * eps;
 
           const { joint1, joint2 } = getLeverJointLabels(exerciseType, isUpperBody);
           let ratioText = `${joint1}: 70% · ${joint2}: 30%`;
-          if (totD > 5) {
-            const pctSh = Math.round((dSh / totD) * 100);
+          if (dSh + dEl > 2) {
+            const pctSh = Math.round(((dSh + eps) / totD) * 100);
             const pctEl = 100 - pctSh;
             ratioText = `${joint1}: ${pctSh}% · ${joint2}: ${pctEl}%`;
           }
@@ -755,8 +762,9 @@ const SingleSnapshotCanvas: React.FC<{
 
         const { joint1, joint2, primary } = getLeverJointLabels(exerciseType, isUpperBody);
         let ratioText = `${joint1}: 65% · ${joint2}: 35%`;
-        if (tot > 5) {
-          const pctHp = Math.round((dHp / tot) * 100);
+        if (tot > 2) {
+          const eps = Math.max(8, canvas.width * 0.04);
+          const pctHp = Math.round(((dHp + eps) / (tot + 2 * eps)) * 100);
           const pctKn = 100 - pctHp;
           if (primary === 'knee') {
             ratioText = `${joint1}: ${pctKn}% · ${joint2}: ${pctHp}%`;
@@ -1062,6 +1070,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [frozenTrimRange, setFrozenTrimRange] = useState<FrozenTrimRange | null>(null);
   const frozenTrimRangeRef = useRef<FrozenTrimRange | null>(null);
   const [showTrimmer, setShowTrimmer] = useState<boolean>(false);
+  const [showRecordingGuide, setShowRecordingGuide] = useState<boolean>(() => !readGuideDismissed());
   const [hasSuggestedActiveWindow, setHasSuggestedActiveWindow] = useState<boolean>(false);
   const [filmstripFrames, setFilmstripFrames] = useState<string[]>([]);
   const filmstripTrackRef = useRef<HTMLDivElement | null>(null);
@@ -3571,13 +3580,31 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
               const rightPct = Math.max(leftPct + 2, Math.min(100, (trimEnd / totalDur) * 100));
               return (
                 <div className="p-3 bg-slate-900/95 rounded-2xl border border-slate-800 space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
+                  <RecordingGuideCard
+                    visible={showRecordingGuide}
+                    onDismiss={(persistNeverShow) => {
+                      if (persistNeverShow) writeGuideDismissed(true);
+                      setShowRecordingGuide(false);
+                    }}
+                  />
+                  <div className="flex items-center justify-between text-[11px] gap-2">
                     <span className="font-mono font-bold text-cyan-300 bg-cyan-950/70 border border-cyan-500/30 px-2.5 py-0.5 rounded-full">
                       {(trimEnd - trimStart).toFixed(1)}s seleccionados
                     </span>
-                    <span className="text-slate-400 font-mono">
-                      {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 40s)
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {!showRecordingGuide && (
+                        <button
+                          type="button"
+                          onClick={() => setShowRecordingGuide(true)}
+                          className="text-[10px] font-bold text-cyan-300 hover:text-cyan-200 underline decoration-dotted"
+                        >
+                          ? Cómo grabar
+                        </button>
+                      )}
+                      <span className="text-slate-400 font-mono">
+                        {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 40s)
+                      </span>
+                    </div>
                   </div>
 
                   {/* Interactive Filmstrip Track */}
@@ -4087,6 +4114,18 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
               </div>
             )}
 
+            {/* Gatekeeper: Insufficient Video Quality Card (replaces broken 1-rep/empty-bench report) */}
+            {analysisData?.analysis_quality === 'insufficient' ? (
+              <InsufficientQualityCard
+                reason={analysisData.quality_reason}
+                onAdjustTrimAndRetry={() => {
+                  setAnalysisData(null);
+                  setPipelineState('idle');
+                  setShowTrimmer(true);
+                }}
+              />
+            ) : (
+            <>
             {/* DYNAMIC 4-VIEW METRIC PANELS */}
 
             {/* ============================================================== */}
@@ -5006,9 +5045,11 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 )}
               </div>
             )}
+            </>
+            )}
 
-            {/* Repetitions Breakdown Accordion */}            {/* Repetitions Breakdown Accordion */}
-            {analysisData && analysisData.repetitions_summary.length > 0 && (
+            {/* Repetitions Breakdown Accordion */}
+            {analysisData && analysisData.analysis_quality !== 'insufficient' && analysisData.repetitions_summary.length > 0 && (
               <div className="rounded-2xl bg-slate-900/60 border border-slate-800 overflow-hidden">
                 <button
                   type="button"
