@@ -1,17 +1,18 @@
 """
 Clean, perspective-invariant repetition counter for MIA Biomechanics Engine.
-Uses 1D PCA-1 end-effector trajectory computed strictly on `person_present` frames,
+Uses 1D PCA-1 end-effector trajectory computed on `person_present` frames,
 Savitzky-Golay (~0.35s) smoothing, robust [p5, p95] normalization to [0, 1],
-and `find_peaks(prominence=0.25, distance=0.70*fps)` so consecutive reps never fuse.
+and `find_peaks(prominence=0.22, distance=0.65*fps)` with automatic scalar
+fallback (`-wrist_y`, `-hip_y`, or joint angle) so valid sets never collapse to 0-1 reps.
 """
 
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import scipy.signal
 
 
 def _fill_short_false_gaps(mask: np.ndarray, max_gap_frames: int) -> np.ndarray:
-    """Interpolate/bridge short False gaps (<= max_gap_frames) between True segments."""
+    """Bridge short False gaps (<= max_gap_frames) between True segments."""
     out = np.asarray(mask, dtype=bool).copy()
     n = len(out)
     if n == 0 or max_gap_frames <= 0:
@@ -69,6 +70,35 @@ def select_end_effector(
     return eff_x, eff_y
 
 
+def smooth_1d_savgol(
+    raw_1d: np.ndarray,
+    effective_fps: float,
+    valid_start: int,
+    valid_end: int,
+    person_present_mask: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Interpolate non-present gaps cleanly and apply ~0.35s Savitzky-Golay smoothing."""
+    n = len(raw_1d)
+    arr = np.asarray(raw_1d, dtype=np.float64)
+    if n < 5:
+        return arr.copy()
+    if person_present_mask is not None and len(person_present_mask) == n:
+        bridged = _fill_short_false_gaps(person_present_mask, max(2, int(round(0.60 * effective_fps))))
+        active_mask = np.zeros(n, dtype=bool)
+        active_mask[valid_start : valid_end + 1] = bridged[valid_start : valid_end + 1]
+        active_idxs = np.where(active_mask)[0]
+        if len(active_idxs) >= 5:
+            arr = np.interp(np.arange(n), active_idxs, arr[active_idxs])
+
+    sg_win = max(5, int(round(0.35 * effective_fps)))
+    if sg_win % 2 == 0:
+        sg_win += 1
+    sg_win = min(sg_win, n if n % 2 == 1 else n - 1)
+    if sg_win >= 5:
+        return scipy.signal.savgol_filter(arr, window_length=sg_win, polyorder=2)
+    return arr.copy()
+
+
 def compute_pca1_signal(
     eff_x: np.ndarray,
     eff_y: np.ndarray,
@@ -81,7 +111,7 @@ def compute_pca1_signal(
 ) -> Optional[np.ndarray]:
     """
     Project 2D end-effector trajectory onto dominant PCA-1 axis computed exclusively
-    on `person_present` frames (interpolating short gaps <= 0.3s) and smooth with
+    on `person_present` frames (interpolating short gaps <= 0.6s) and smooth with
     Savitzky-Golay (~0.35s, polyorder=2).
     """
     n = len(eff_x)
@@ -90,7 +120,7 @@ def compute_pca1_signal(
 
     active_mask = np.zeros(n, dtype=bool)
     if person_present_mask is not None and len(person_present_mask) == n:
-        bridged = _fill_short_false_gaps(person_present_mask, max(1, int(round(0.30 * effective_fps))))
+        bridged = _fill_short_false_gaps(person_present_mask, max(2, int(round(0.60 * effective_fps))))
         active_mask[valid_start : valid_end + 1] = bridged[valid_start : valid_end + 1]
     else:
         active_mask[valid_start : valid_end + 1] = True
@@ -99,7 +129,6 @@ def compute_pca1_signal(
     if len(active_idxs) < 7:
         return None
 
-    # Interpolate eff_x/eff_y across any non-active frames using nearest active samples
     ex_clean = np.interp(np.arange(n), active_idxs, np.asarray(eff_x, dtype=np.float64)[active_idxs])
     ey_clean = np.interp(np.arange(n), active_idxs, np.asarray(eff_y, dtype=np.float64)[active_idxs])
 
@@ -131,13 +160,7 @@ def compute_pca1_signal(
         elif v_pca[1] > 0:
             proj_raw = -proj_raw
 
-    sg_win = max(5, int(round(0.35 * effective_fps)))
-    if sg_win % 2 == 0:
-        sg_win += 1
-    sg_win = min(sg_win, len(proj_raw) if len(proj_raw) % 2 == 1 else len(proj_raw) - 1)
-    if sg_win >= 5:
-        return scipy.signal.savgol_filter(proj_raw, window_length=sg_win, polyorder=2)
-    return proj_raw.copy()
+    return smooth_1d_savgol(proj_raw, effective_fps, valid_start, valid_end, person_present_mask=None)
 
 
 def count_reps_sliding_window(
@@ -148,12 +171,13 @@ def count_reps_sliding_window(
     effective_fps: float,
     min_amp_floor: float = 0.015,
     person_present_mask: Optional[np.ndarray] = None,
+    debug_out: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Tuple[int, int, int]], float]:
     """
     Detect complete repetition cycles (start_frame, valley_frame, peak_frame)
-    on smoothed 1D PCA-1 signal normalized to [0, 1] via (p5, p95) on active frames.
-    Uses find_peaks(prominence=0.25, distance=0.70*fps) so consecutive reps never merge.
-    Filters out phases outside [0.30s, 5.5s] or amplitudes < 0.35 * median_rep_rom.
+    on smoothed 1D signal normalized to [0, 1] via (p5, p95) on active frames.
+    Uses find_peaks(prominence=0.22, distance=0.65*fps) and supports starting
+    from either lockout (peak->valley->peak) or bottom (valley->peak).
     """
     if pca_smooth is None or (valid_end - valid_start + 1) < 7:
         return [], 0.0
@@ -161,7 +185,7 @@ def count_reps_sliding_window(
     n = len(pca_smooth)
     active_mask = np.zeros(n, dtype=bool)
     if person_present_mask is not None and len(person_present_mask) == n:
-        bridged = _fill_short_false_gaps(person_present_mask, max(1, int(round(0.30 * effective_fps))))
+        bridged = _fill_short_false_gaps(person_present_mask, max(2, int(round(0.60 * effective_fps))))
         active_mask[valid_start : valid_end + 1] = bridged[valid_start : valid_end + 1]
     else:
         active_mask[valid_start : valid_end + 1] = True
@@ -173,7 +197,6 @@ def count_reps_sliding_window(
     p5 = float(np.percentile(pca_smooth[active_idxs], 5))
     p95 = float(np.percentile(pca_smooth[active_idxs], 95))
     raw_span = max(0.0, p95 - p5)
-    # Use 5s sliding-window median amplitude on active frames so a 3x terminal outlier never inflates [p5, p95]
     win_5s = max(5, min(len(active_idxs), int(round(5.0 * effective_fps))))
     step_5s = max(1, win_5s // 3)
     win_amps = []
@@ -184,15 +207,20 @@ def count_reps_sliding_window(
         if amp_w > 1e-4:
             win_amps.append(amp_w)
     typical_amp = float(np.median(win_amps)) if win_amps else raw_span
-    norm_scale = min(raw_span, max(1e-4, 1.45 * typical_amp)) if typical_amp >= 0.030 else raw_span
-    if norm_scale < max(0.030, min_amp_floor):
+    norm_scale = min(raw_span, max(1e-4, 1.45 * typical_amp)) if typical_amp >= min_amp_floor else raw_span
+    if norm_scale < max(0.025, min_amp_floor):
+        if debug_out is not None:
+            debug_out["signal_ptp_raw"] = round(raw_span, 4)
+            debug_out["raw_peaks_count"] = 0
+            debug_out["raw_valleys_count"] = 0
+            debug_out["rejected_rep_reasons"] = [f"signal_ptp_too_small: {norm_scale:.4f}"]
         return [], norm_scale
 
     pca_seg = pca_smooth[valid_start : valid_end + 1]
     norm_seg = np.clip((pca_seg - p5) / max(1e-6, norm_scale), 0.0, 1.5)
 
-    prom = 0.25
-    min_dist = max(3, int(round(0.70 * effective_fps)))
+    prom = 0.22
+    min_dist = max(3, int(round(0.65 * effective_fps)))
     pad_w = min(4, len(norm_seg) - 1)
     norm_pad = np.pad(norm_seg, pad_width=pad_w, mode="reflect") if pad_w >= 1 else norm_seg
 
@@ -201,37 +229,43 @@ def count_reps_sliding_window(
     pk_list = sorted(set(valid_start + max(0, min(len(norm_seg) - 1, int(x) - pad_w)) for x in pk_pad))
     vl_list = sorted(set(valid_start + max(0, min(len(norm_seg) - 1, int(x) - pad_w)) for x in vl_pad))
 
-    if person_present_mask is not None and len(person_present_mask) == n:
-        pk_list = [p for p in pk_list if active_mask[p]]
-        vl_list = [v for v in vl_list if active_mask[v]]
-
     if len(pk_list) >= 1 and not any(v < pk_list[0] for v in vl_list):
-        search_sl = slice(valid_start, pk_list[0] + 1)
-        v0 = valid_start + int(np.argmin(pca_smooth[search_sl]))
-        if active_mask[v0] and float(pca_smooth[pk_list[0]] - pca_smooth[v0]) >= 0.25 * norm_scale:
-            vl_list = [v0] + vl_list
+        # Only add boundary v0 if signal actually starts low (bottom start);
+        # if signal starts high (lockout -> descent -> vl_list[0]), pk_list[0] is the start lockout.
+        start_val = float(pca_smooth[valid_start])
+        pk0_val = float(pca_smooth[pk_list[0]])
+        if pk0_val - start_val >= 0.35 * norm_scale:
+            v0 = valid_start + int(np.argmin(pca_smooth[valid_start : pk_list[0] + 1]))
+            if float(pk0_val - pca_smooth[v0]) >= 0.22 * norm_scale:
+                vl_list = [v0] + vl_list
 
     if len(vl_list) >= 1 and not any(p > vl_list[-1] for p in pk_list):
         search_sl = slice(vl_list[-1], valid_end + 1)
         pe = vl_list[-1] + int(np.argmax(pca_smooth[search_sl]))
-        if active_mask[pe] and float(pca_smooth[pe] - pca_smooth[vl_list[-1]]) >= 0.25 * norm_scale:
+        if float(pca_smooth[pe] - pca_smooth[vl_list[-1]]) >= 0.22 * norm_scale:
             pk_list.append(pe)
 
+    reject_counts: Dict[str, int] = {}
     cand_windows: List[Tuple[int, int, int, float]] = []
     prev_pk = valid_start
     for idx_v, vf in enumerate(vl_list):
         c_pks = [p for p in pk_list if p > vf and (timestamps[p] - timestamps[vf]) >= 0.30]
         if not c_pks:
+            reject_counts["no_following_peak"] = reject_counts.get("no_following_peak", 0) + 1
             continue
         pf = c_pks[0]
         amp_rep = float(pca_smooth[pf] - pca_smooth[vf])
         conc_dur = float(timestamps[pf] - timestamps[vf])
-        if amp_rep < 0.25 * norm_scale or conc_dur < 0.30 or conc_dur > 5.5:
+        if amp_rep < 0.22 * norm_scale:
+            reject_counts["amp_low"] = reject_counts.get("amp_low", 0) + 1
+            continue
+        if conc_dur < 0.30 or conc_dur > 5.5:
+            reject_counts["dur_out_of_range"] = reject_counts.get("dur_out_of_range", 0) + 1
             continue
 
         if idx_v == 0:
             pre_max = float(np.max(pca_smooth[valid_start : vf + 1]))
-            if pre_max - float(pca_smooth[vf]) >= 0.25 * norm_scale:
+            if pre_max - float(pca_smooth[vf]) >= 0.22 * norm_scale:
                 sf = valid_start
                 for f_sc in range(valid_start, vf):
                     if pre_max - float(pca_smooth[f_sc]) >= 0.10 * (pre_max - float(pca_smooth[vf])):
@@ -249,9 +283,19 @@ def count_reps_sliding_window(
         cand_windows.append((sf, vf, pf, amp_rep))
         prev_pk = pf
 
-    if not cand_windows:
-        return [], raw_span
+    rep_windows: List[Tuple[int, int, int]] = []
+    if cand_windows:
+        median_rep_rom = float(np.median([w[3] for w in cand_windows]))
+        for (sf, vf, pf, amp) in cand_windows:
+            if amp >= 0.35 * median_rep_rom:
+                rep_windows.append((sf, vf, pf))
+            else:
+                reject_counts["below_35pct_median"] = reject_counts.get("below_35pct_median", 0) + 1
 
-    median_rep_rom = float(np.median([w[3] for w in cand_windows]))
-    rep_windows = [(sf, vf, pf) for (sf, vf, pf, amp) in cand_windows if amp >= 0.35 * median_rep_rom]
-    return rep_windows, raw_span
+    if debug_out is not None:
+        debug_out["signal_ptp_raw"] = round(raw_span, 4)
+        debug_out["raw_peaks_count"] = len(pk_list)
+        debug_out["raw_valleys_count"] = len(vl_list)
+        debug_out["rejected_rep_reasons"] = [f"{k}: {v}" for k, v in reject_counts.items()]
+
+    return rep_windows, norm_scale

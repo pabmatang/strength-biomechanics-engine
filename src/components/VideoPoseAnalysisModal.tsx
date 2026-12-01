@@ -1314,6 +1314,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
           setPipelineMessage(`${stage} (${progress}%)`);
         }
       });
+      if (result.rep_debug) {
+        console.log("[MIA RepDebug]", result.rep_debug);
+      }
       if (result.debug_pose_audit) {
         console.info("[MIA Audit]", result.debug_pose_audit);
         if (result.vlm_error) {
@@ -4232,6 +4235,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         : `RIR ${analysisData?.intensity_audit?.rir_estimated ?? intensity.estimated_rir} · RPE ${(analysisData?.intensity_audit?.rpe_estimated ?? intensity.estimated_rpe).toFixed(1)}`}
                     </span>
                   </div>
+
+                  {analysisData?.analysis_quality === 'partial' && (
+                    <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/30 rounded-xl px-2.5 py-1.5">
+                      Se detectaron pocas repeticiones completas para estimar el VBT/RIR. Puedes revisar Alineación, Estímulo y Puntos Clave normalmente.
+                    </p>
+                  )}
 
                   {/* 4-Item Physical Quantities Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center text-xs">

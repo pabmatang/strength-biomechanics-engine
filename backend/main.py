@@ -32,7 +32,7 @@ import torch
 from PIL import Image
 from transformers import AutoImageProcessor, AutoModelForObjectDetection, VitPoseForPoseEstimation
 import requests
-from rep_counter import select_end_effector, compute_pca1_signal, count_reps_sliding_window
+from rep_counter import select_end_effector, compute_pca1_signal, count_reps_sliding_window, smooth_1d_savgol
 
 # ---------------------------------------------------------------------------
 # 1. Hardware Detection & Global Model Initialization
@@ -3188,35 +3188,40 @@ def process_kinematics(
         is_seated_exercise=is_seated_exercise
     )
 
-    # Gatekeeper Anti-Hallucination per-frame `person_present` mask
+    # Gatekeeper Anti-Hallucination per-frame `person_present` mask (real gym balance)
     person_present = np.ones(n_frames, dtype=bool)
+    person_reject_counts = {"low_yolo_conf": 0, "small_bbox": 0, "low_kp_vis": 0}
     _j_triplet = ("shoulder", "elbow", "wrist") if is_upper_body else ("hip", "knee", "ankle")
     for _fi in range(n_frames):
+        _v0 = float(primary_joints[_j_triplet[0]]["score"][_fi])
+        _v1 = float(primary_joints[_j_triplet[1]]["score"][_fi])
+        _v2 = float(primary_joints[_j_triplet[2]]["score"][_fi])
+        _vis_count = int(_v0 >= 0.45) + int(_v1 >= 0.45) + int(_v2 >= 0.45)
+        _d01 = math.hypot(
+            float(primary_joints[_j_triplet[0]]["x"][_fi]) - float(primary_joints[_j_triplet[1]]["x"][_fi]),
+            float(primary_joints[_j_triplet[0]]["y"][_fi]) - float(primary_joints[_j_triplet[1]]["y"][_fi]),
+        )
+        _d12 = math.hypot(
+            float(primary_joints[_j_triplet[1]]["x"][_fi]) - float(primary_joints[_j_triplet[2]]["x"][_fi]),
+            float(primary_joints[_j_triplet[1]]["y"][_fi]) - float(primary_joints[_j_triplet[2]]["y"][_fi]),
+        )
+        _kp_ok = (_vis_count >= 2) and (max(_d01, _d12) >= 0.03)
+        if not _kp_ok:
+            person_reject_counts["low_kp_vis"] += 1
+
         _det_ok = True
         if athlete_boxes and _fi < len(athlete_boxes):
             _bx = athlete_boxes[_fi]
             _bw = float(_bx.get("bw", abs(float(_bx.get("x2", 0.0)) - float(_bx.get("x1", 0.0)))))
             _bh = float(_bx.get("bh", abs(float(_bx.get("y2", 0.0)) - float(_bx.get("y1", 0.0)))))
             _b_conf = _bx.get("conf")
-            if _b_conf is not None and float(_b_conf) < 0.70:
+            _small_box = (_bw * _bh) < 0.05 or _bw < 0.08 or _bh < 0.10
+            if _small_box:
                 _det_ok = False
-            if (_bw * _bh) < 0.10 or _bw < 0.12 or _bh < 0.15:
+                person_reject_counts["small_bbox"] += 1
+            elif _b_conf is not None and float(_b_conf) < 0.45 and not _kp_ok:
                 _det_ok = False
-        _v0 = float(primary_joints[_j_triplet[0]]["score"][_fi])
-        _v1 = float(primary_joints[_j_triplet[1]]["score"][_fi])
-        _v2 = float(primary_joints[_j_triplet[2]]["score"][_fi])
-        _kp_ok = min(_v0, _v1, _v2) >= 0.55
-        if _kp_ok:
-            _d01 = math.hypot(
-                float(primary_joints[_j_triplet[0]]["x"][_fi]) - float(primary_joints[_j_triplet[1]]["x"][_fi]),
-                float(primary_joints[_j_triplet[0]]["y"][_fi]) - float(primary_joints[_j_triplet[1]]["y"][_fi]),
-            )
-            _d12 = math.hypot(
-                float(primary_joints[_j_triplet[1]]["x"][_fi]) - float(primary_joints[_j_triplet[2]]["x"][_fi]),
-                float(primary_joints[_j_triplet[1]]["y"][_fi]) - float(primary_joints[_j_triplet[2]]["y"][_fi]),
-            )
-            if _d01 < 0.04 or _d12 < 0.04:
-                _kp_ok = False
+                person_reject_counts["low_yolo_conf"] += 1
         person_present[_fi] = bool(_det_ok and _kp_ok)
 
     person_present_ratio = float(np.mean(person_present)) if n_frames > 0 else 0.0
@@ -3326,6 +3331,19 @@ def process_kinematics(
     pca_smooth = None
     pca_rep_windows: List[Tuple[int, int, int]] = []
     pca_p95_p5 = 0.0
+    rep_debug_stats: Dict[str, Any] = {
+        "total_frames": int(n_frames),
+        "effective_fps": round(float(eff_fps), 2),
+        "person_present_frames": int(np.sum(person_present)),
+        "person_present_pct": round(person_present_ratio * 100.0, 1),
+        "person_reject_counts": person_reject_counts,
+        "signal_source": "pca1",
+        "signal_ptp_raw": 0.0,
+        "raw_peaks_count": 0,
+        "raw_valleys_count": 0,
+        "valid_reps_count": 0,
+        "rejected_rep_reasons": [],
+    }
     if (valid_end_idx - valid_start_idx + 1) >= 7:
         eff_x, eff_y = select_end_effector(
             all_smoothed=all_smoothed,
@@ -3353,10 +3371,68 @@ def process_kinematics(
                 valid_end=valid_end_idx,
                 effective_fps=eff_fps,
                 person_present_mask=person_present,
+                debug_out=rep_debug_stats,
             )
+
+        # Automatic scalar fallback when person is present (>= 40%) but PCA-1 found < 2 reps
+        if len(pca_rep_windows) < 2 and person_present_ratio >= 0.40:
+            fallback_cands: List[Tuple[str, np.ndarray, float]] = []
+            if is_upper_body:
+                wy = np.asarray(primary_joints["wrist"]["y"], dtype=np.float64)
+                sy = np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
+                fallback_cands.append(("fallback_y", -wy, 0.015))
+                fallback_cands.append(("fallback_y", -(wy - sy), 0.015))
+                if np.ptp(clean_el[valid_start_idx : valid_end_idx + 1]) >= 20.0:
+                    fallback_cands.append(("fallback_angle", -clean_el if is_pattern_a else clean_el, 10.0))
+            elif any(k in ex_combined for k in ("leg_extension", "seated_leg_curl", "leg_curl")):
+                if np.ptp(clean_kn[valid_start_idx : valid_end_idx + 1]) >= 18.0:
+                    fallback_cands.append(("fallback_angle", clean_kn, 10.0))
+            else:
+                hy = np.asarray(primary_joints["hip"]["y"], dtype=np.float64)
+                fallback_cands.append(("fallback_y", -hy, 0.015))
+                if np.ptp(clean_hp[valid_start_idx : valid_end_idx + 1]) >= 18.0:
+                    fallback_cands.append(("fallback_angle", clean_hp, 10.0))
+
+            best_fb_wins = pca_rep_windows
+            best_fb_sig = pca_smooth
+            best_fb_scale = pca_p95_p5
+            best_fb_src = rep_debug_stats["signal_source"]
+            best_fb_dbg = dict(rep_debug_stats)
+            for fb_src, fb_raw, fb_floor in fallback_cands:
+                fb_sm = smooth_1d_savgol(fb_raw, eff_fps, valid_start_idx, valid_end_idx, person_present_mask=person_present)
+                fb_dbg: Dict[str, Any] = {}
+                fb_wins, fb_scale = count_reps_sliding_window(
+                    pca_smooth=fb_sm,
+                    timestamps=timestamps,
+                    valid_start=valid_start_idx,
+                    valid_end=valid_end_idx,
+                    effective_fps=eff_fps,
+                    min_amp_floor=fb_floor,
+                    person_present_mask=person_present,
+                    debug_out=fb_dbg,
+                )
+                if len(fb_wins) > len(best_fb_wins):
+                    best_fb_wins = fb_wins
+                    best_fb_sig = fb_sm
+                    best_fb_scale = fb_scale
+                    best_fb_src = fb_src
+                    best_fb_dbg = fb_dbg
+            if len(best_fb_wins) > len(pca_rep_windows):
+                pca_rep_windows = best_fb_wins
+                pca_smooth = best_fb_sig
+                pca_p95_p5 = best_fb_scale
+                rep_debug_stats["signal_source"] = best_fb_src
+                for k_dbg in ("signal_ptp_raw", "raw_peaks_count", "raw_valleys_count", "rejected_rep_reasons"):
+                    if k_dbg in best_fb_dbg:
+                        rep_debug_stats[k_dbg] = best_fb_dbg[k_dbg]
 
     push_rep_windows: List[Tuple[int, int, int]] = []
     if is_pattern_b and len(pca_rep_windows) >= 1 and (np.ptp(clean_el[valid_start_idx : valid_end_idx + 1]) < 35.0 or len(pca_rep_windows) >= 2):
+        push_rep_windows = pca_rep_windows
+        valid_peaks = [w[1] for w in push_rep_windows]
+    elif is_pattern_c and is_hip_thrust and len(pca_rep_windows) >= 2:
+        valid_peaks = [w[2] for w in pca_rep_windows]
+    elif is_pattern_c and not is_hip_thrust and len(pca_rep_windows) >= 2:
         push_rep_windows = pca_rep_windows
         valid_peaks = [w[1] for w in push_rep_windows]
     elif is_pattern_b and (valid_end_idx - valid_start_idx + 1) >= 5:
@@ -3646,7 +3722,7 @@ def process_kinematics(
     for i, p in enumerate(valid_peaks):
         rep_idx = i + 1
 
-        if is_pattern_b and i < len(push_rep_windows):
+        if (is_pattern_b or (is_pattern_c and not is_hip_thrust)) and i < len(push_rep_windows):
             start_frame, bottom_frame, end_frame = push_rep_windows[i]
         else:
             # Start of rep (strictly bounded inside [valid_start_idx .. p] so IDLE floor/setup never leaks into tempo)
@@ -4098,7 +4174,8 @@ def process_kinematics(
             # En series muy cortas (1-2), permitir >= 60% si la concéntrica duró >= 0.20s
             # En press inclinado y empujes, aceptar siempre cualquier ciclo completo que supere 35° de amplitud angular
             min_rom_ratio = 0.65 if n_reps_total >= 3 else 0.60
-            if (rep["rom_deg"] < min_rom_ratio * med_rom_val and rep["rom_deg"] < 35.0) or rep["concentric_sec"] < 0.20:
+            has_pca_rom = bool(rep.get("pca_rom", 0.0) >= 0.025 and pca_smooth is not None)
+            if (not has_pca_rom and rep["rom_deg"] < min_rom_ratio * med_rom_val and rep["rom_deg"] < 35.0) or rep["concentric_sec"] < 0.20:
                 continue
             # Prune terminal racking/suelta artifact ONLY if amplitude < 75% of median ROM
             if idx == n_reps_total - 1 and n_reps_total > 1:
@@ -4220,15 +4297,22 @@ def process_kinematics(
         camera_plane=camera_plane
     )
 
-    # Gatekeeper Anti-Hallucination check: < 35% person_present OR < 2 reps => insufficient
-    is_insufficient = (person_present_ratio < 0.35) or (total_reps < 2)
-    analysis_quality = "insufficient" if is_insufficient else "sufficient"
-    if person_present_ratio < 0.35:
-        quality_reason = "No se detecta suficiente parte de la serie o el inicio incluye demasiado tiempo sin persona en plano."
+    # Gatekeeper Anti-Hallucination check:
+    # - insufficient ONLY when no real person is present (< 20% person_present)
+    # - partial when person is present (>= 20%) but < 2 reps detected (keep all views & snapshots!)
+    # - ok when person is present (>= 20%) and >= 2 reps detected
+    is_insufficient = person_present_ratio < 0.20
+    if is_insufficient:
+        analysis_quality = "insufficient"
+        quality_reason = "No se detecta suficiente parte de la serie o el vídeo incluye demasiado tiempo sin persona en plano."
     elif total_reps < 2:
-        quality_reason = "Se detectaron menos de 2 repeticiones claras en el tramo recortado. Ajusta el recorte para incluir al menos 2 repeticiones completas."
+        analysis_quality = "partial"
+        quality_reason = "Se detectaron menos de 2 repeticiones completas para estimar el VBT/RIR con precisión."
     else:
+        analysis_quality = "ok"
         quality_reason = None
+
+    rep_debug_stats["valid_reps_count"] = int(total_reps)
 
     def _nearest_present_in_range(idx: int, lo: int, hi: int) -> int:
         idx_c = max(lo, min(hi, idx))
@@ -4257,7 +4341,7 @@ def process_kinematics(
 
     # Single source of truth for (f_stretch, f_peak) shared by Alineación & Estímulo (Radiografía)
     f_stretch, f_peak = 0, max(0, n_frames - 1)
-    if not is_insufficient and total_reps >= 2:
+    if not is_insufficient and total_reps >= 1:
         med_idx = len(repetitions_summary) // 2
         rep_candidates = [repetitions_summary[med_idx]] + list(repetitions_summary)
         selected_pair = None
@@ -4285,6 +4369,12 @@ def process_kinematics(
             f_peak = _nearest_present_in_range(int(med_rep.get("peak_idx", med_rep.get("end_frame", ef_t))), sf_t, ef_t)
         else:
             f_stretch, f_peak = selected_pair
+    elif not is_insufficient and len(_present_idxs) >= 2:
+        _sig_ref = pca_smooth if pca_smooth is not None else clean_primary
+        _s_rel = int(np.argmin(_sig_ref[_present_idxs]))
+        _p_rel = int(np.argmax(_sig_ref[_present_idxs]))
+        f_stretch = int(_present_idxs[_s_rel])
+        f_peak = int(_present_idxs[_p_rel])
 
     f_stretch = max(0, min(n_frames - 1, f_stretch))
     f_peak = max(0, min(n_frames - 1, f_peak))
@@ -5338,6 +5428,7 @@ def process_kinematics(
         "analysis_quality": analysis_quality,
         "quality_reason": quality_reason,
         "person_present_ratio": round(person_present_ratio, 3),
+        "rep_debug": rep_debug_stats,
         "total_reps": total_reps,
         "locked_side": locked_side,
         "camera_plane": camera_plane,

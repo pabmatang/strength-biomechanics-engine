@@ -375,9 +375,26 @@ export interface BiomechanicsAnalysisResponse {
   joints_stretch?: Record<string, [number, number]>;
   joints_peak?: Record<string, [number, number]>;
   alignment_frames?: AlignmentFrame[];
-  analysis_quality?: 'sufficient' | 'insufficient' | string;
+  analysis_quality?: 'ok' | 'partial' | 'insufficient' | string;
   quality_reason?: string | null;
   person_present_ratio?: number;
+  rep_debug?: {
+    total_frames: number;
+    effective_fps: number;
+    person_present_frames: number;
+    person_present_pct: number;
+    person_reject_counts: {
+      low_yolo_conf: number;
+      small_bbox: number;
+      low_kp_vis: number;
+    };
+    signal_source: string;
+    signal_ptp_raw: number;
+    raw_peaks_count: number;
+    raw_valleys_count: number;
+    valid_reps_count: number;
+    rejected_rep_reasons: string[];
+  };
   radiography?: {
     stretch_frame_idx: number;
     peak_frame_idx: number;
@@ -764,6 +781,9 @@ export async function analyzeVideoWithModal(
         completedData.timings.cold_start_or_queue_s = Number(Math.max(0, uploadS - completedData.timings.total_s).toFixed(3));
         console.info('[MIA Timings]', completedData.timings);
       }
+      if (completedData.rep_debug) {
+        console.log('[MIA RepDebug]', completedData.rep_debug);
+      }
       analysisCache.set(cacheKey, completedData);
       return completedData;
     }
@@ -790,6 +810,9 @@ export async function analyzeVideoWithModal(
       data.timings.total_gpu_s = data.timings.total_s;
       data.timings.cold_start_or_queue_s = Number(Math.max(0, uploadS - data.timings.total_s).toFixed(3));
       console.info('[MIA Timings]', data.timings);
+    }
+    if (data.rep_debug) {
+      console.log('[MIA RepDebug]', data.rep_debug);
     }
     analysisCache.set(cacheKey, data);
     return data;
