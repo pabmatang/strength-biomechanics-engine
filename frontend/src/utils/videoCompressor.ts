@@ -537,42 +537,84 @@ function runCanvasCompression(
 }
 
 /**
- * Prepares and compresses video client-side before Base64 serialization or dispatch.
- * Enforces emergency 360p / 12 FPS downscale if file > 12 MB to avoid V8 "Invalid string length".
+ * Extract rotation angle (0, 90, 180, 270) from MP4 tkhd 3x3 fixed-point 16.16 matrix.
  */
-export async function prepareVideoForAnalysis(
-  file: File | Blob,
-  rangeOrOptions?: VideoRange | VideoCompressionOptions
-): Promise<Blob> {
-  // Parse polymorphic options
-  let options: VideoCompressionOptions = {};
-  if (rangeOrOptions) {
-    if ('startTime' in rangeOrOptions && 'endTime' in rangeOrOptions) {
-      options = { range: rangeOrOptions as VideoRange };
-    } else {
-      options = rangeOrOptions as VideoCompressionOptions;
-    }
+export function extractRotationFromMp4Matrix(matrix?: ArrayLike<number> | null): 0 | 90 | 180 | 270 {
+  if (!matrix || matrix.length < 5) return 0;
+  const a = Number(matrix[0]) / 65536;
+  const b = Number(matrix[1]) / 65536;
+  if (!Number.isFinite(a) || !Number.isFinite(b) || (Math.abs(a) < 1e-4 && Math.abs(b) < 1e-4)) {
+    return 0;
   }
+  const rawDeg = Math.round((Math.atan2(b, a) * 180) / Math.PI);
+  const norm = ((rawDeg % 360) + 360) % 360;
+  if (norm >= 45 && norm < 135) return 90;
+  if (norm >= 135 && norm < 225) return 180;
+  if (norm >= 225 && norm < 315) return 270;
+  return 0;
+}
 
-  const {
-    maxWidth = 420,
-    targetFps = 15,
-    bitrate = 600_000,
-    maxDurationSec = 40.0,
-    range,
-    onProgress
-  } = options;
+/**
+ * Compute upright even output dimensions after applying MP4 rotation.
+ */
+export function computeRotatedOutputDimensions(
+  codedW: number,
+  codedH: number,
+  maxWidth: number,
+  rotationDeg: 0 | 90 | 180 | 270
+): { outW: number; outH: number } {
+  const dispW = (rotationDeg === 90 || rotationDeg === 270) ? codedH : codedW;
+  const dispH = (rotationDeg === 90 || rotationDeg === 270) ? codedW : codedH;
+  const scale = dispW > maxWidth ? maxWidth / dispW : 1;
+  let outW = Math.round(dispW * scale);
+  let outH = Math.round(dispH * scale);
+  outW = Math.max(2, outW % 2 === 0 ? outW : outW - 1);
+  outH = Math.max(2, outH % 2 === 0 ? outH : outH - 1);
+  return { outW, outH };
+}
 
-  // Fallback for non-browser / test / SSR environments
-  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
-    return file;
+/**
+ * Compute relative player clock & scrubber percentage strictly inside [trimStart, trimEnd].
+ */
+export function computeRelativePlayerClock(
+  currentTime: number,
+  trimStart: number,
+  trimEnd: number
+): { relTime: number; trimDuration: number; progressPct: number } {
+  const trimDuration = Math.max(0.1, trimEnd - trimStart);
+  const relTime = Math.max(0, Math.min(trimDuration, currentTime - trimStart));
+  const progressPct = Math.max(0, Math.min(100, (relTime / trimDuration) * 100));
+  return { relTime, trimDuration, progressPct };
+}
+
+/**
+ * Format Alignment frame metrics in clean Spanish with proper units (never ° for ratios).
+ */
+export function formatAlignmentMetric(key: string, val: number): { label: string; formatted: string } {
+  const k = key.toLowerCase();
+  if (k === 'elbow' || k === 'elbow_deg') {
+    return { label: 'Ángulo de codo', formatted: `${Math.round(val)}°` };
   }
-
-  // Direct bypass if file is within safe upload limit (<= 25 MB): Python/PyAV on GPU trims and decodes natively
-  if (file.size <= 25 * 1024 * 1024) {
-    console.info(`[Compressor] Bypass: archivo dentro de límite seguro (${(file.size / (1024 * 1024)).toFixed(1)} MB). Envío directo a GPU.`);
-    return file;
+  if (k === 'shoulder_abduction' || k === 'shoulder_abduction_deg' || k === 'shoulder') {
+    return { label: 'Abducción de hombro', formatted: `${Math.round(val)}°` };
   }
+  if (k === 'torso_lean_deg' || k === 'torso') {
+    return { label: 'Inclinación de torso', formatted: `${Math.round(val)}°` };
+  }
+  if (k === 'knee_deg' || k === 'knee') {
+    return { label: 'Ángulo de rodilla', formatted: `${Math.round(val)}°` };
+  }
+  if (k === 'hip_deg' || k === 'hip') {
+    return { label: 'Ángulo de cadera', formatted: `${Math.round(val)}°` };
+  }
+  if (k === 'grip_ratio') {
+    return { label: 'Ancho de agarre', formatted: `${val.toFixed(2)}x` };
+  }
+  if (k === 'forearm_inward') {
+    return { label: 'Inclinación de antebrazo', formatted: `${Math.round(val * 100)}%` };
+  }
+  return { label: key.replace(/_deg$/, '').replace(/_/g, ' '), formatted: `${Math.round(val)}°` };
+}
 
 /**
  * Zero-seek sequential MP4Box + WebCodecs (VideoDecoder -> 15fps -> VideoEncoder H.264 -> mp4-muxer)
@@ -674,12 +716,8 @@ async function runMp4BoxWebCodecsCompression(
 
       const nativeW = videoTrack.video?.width || 640;
       const nativeH = videoTrack.video?.height || 480;
-      const scale = nativeW > maxWidth ? maxWidth / nativeW : 1;
-      let targetW = Math.round(nativeW * scale);
-      let targetH = Math.round(nativeH * scale);
-      targetW = targetW % 2 === 0 ? targetW : targetW - 1;
-      targetH = targetH % 2 === 0 ? targetH : targetH - 1;
-      if (targetW < 2 || targetH < 2) return null;
+      let rotationDeg = extractRotationFromMp4Matrix(videoTrack.matrix);
+      const { outW: targetW, outH: targetH } = computeRotatedOutputDimensions(nativeW, nativeH, maxWidth, rotationDeg);
 
       const encConfig: VideoEncoderConfig = {
         codec: 'avc1.42001f',
@@ -693,7 +731,7 @@ async function runMp4BoxWebCodecsCompression(
 
       const muxer = new Mp4Muxer({
         target: new ArrayBufferTarget(),
-        video: { codec: 'avc', width: targetW, height: targetH },
+        video: { codec: 'avc', width: targetW, height: targetH, rotation: 0 },
         fastStart: 'in-memory',
       });
 
@@ -726,7 +764,13 @@ async function runMp4BoxWebCodecsCompression(
             if (tsUs >= startUs && tsUs <= endUs) {
               const relUs = tsUs - startUs;
               if (relUs >= nextSampleTargetUs) {
-                ctx.drawImage(frame, 0, 0, targetW, targetH);
+                ctx.save();
+                ctx.translate(targetW / 2, targetH / 2);
+                ctx.rotate((rotationDeg * Math.PI) / 180);
+                const drawW = (rotationDeg === 90 || rotationDeg === 270) ? targetH : targetW;
+                const drawH = (rotationDeg === 90 || rotationDeg === 270) ? targetW : targetH;
+                ctx.drawImage(frame, -drawW / 2, -drawH / 2, drawW, drawH);
+                ctx.restore();
                 const outFrame = new VideoFrame(canvas, {
                   timestamp: nextSampleTargetUs,
                   duration: stepUs,
@@ -817,6 +861,40 @@ async function runMp4BoxWebCodecsCompression(
     cleanupCodecs();
   }
 }
+
+/**
+ * Prepares and compresses video client-side before Base64 serialization or dispatch.
+ */
+export async function prepareVideoForAnalysis(
+  file: File | Blob,
+  rangeOrOptions?: VideoRange | VideoCompressionOptions
+): Promise<Blob> {
+  let options: VideoCompressionOptions = {};
+  if (rangeOrOptions) {
+    if ('startTime' in rangeOrOptions && 'endTime' in rangeOrOptions) {
+      options = { range: rangeOrOptions as VideoRange };
+    } else {
+      options = rangeOrOptions as VideoCompressionOptions;
+    }
+  }
+
+  const {
+    maxWidth = 420,
+    targetFps = 15,
+    bitrate = 600_000,
+    maxDurationSec = 40.0,
+    range,
+    onProgress
+  } = options;
+
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
+    return file;
+  }
+
+  if (file.size <= 25 * 1024 * 1024) {
+    console.info(`[Compressor] Bypass: archivo dentro de límite seguro (${(file.size / (1024 * 1024)).toFixed(1)} MB). Envío directo a GPU.`);
+    return file;
+  }
 
   // 1. Fast Sequential MP4Box + WebCodecs Pass (duration + 15s watchdog; no <video> seek loops)
   const tCompressStart = performance.now();

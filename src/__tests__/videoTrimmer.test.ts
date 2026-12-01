@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { computeSlidingTrimWindow, clampPlayerTimeToTrim } from '../utils/videoCompressor';
+import {
+  computeSlidingTrimWindow,
+  clampPlayerTimeToTrim,
+  extractRotationFromMp4Matrix,
+  computeRotatedOutputDimensions,
+  computeRelativePlayerClock,
+  formatAlignmentMetric,
+} from '../utils/videoCompressor';
 import { MAX_ANALYSIS_CLIP_SECONDS } from '../components/VideoPoseAnalysisModal';
 
 describe('40s Sliding-Window Video Trimmer', () => {
@@ -31,5 +38,33 @@ describe('40s Sliding-Window Video Trimmer', () => {
     expect(clampPlayerTimeToTrim(3.0, 10.0, 28.0, true)).toBe(10.0);
     expect(clampPlayerTimeToTrim(35.0, 10.0, 28.0, true)).toBeCloseTo(27.98, 2);
     expect(clampPlayerTimeToTrim(16.4, 10.0, 28.0, true)).toBe(16.4);
+  });
+
+  it('extracts 90° tkhd rotation and computes upright portrait output dimensions (outW < outH)', () => {
+    const matrix90 = [0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824];
+    const rot = extractRotationFromMp4Matrix(matrix90);
+    expect(rot).toBe(90);
+    const dims = computeRotatedOutputDimensions(1920, 1080, 480, rot);
+    expect(dims.outW).toBeLessThan(dims.outH);
+    expect(dims.outW).toBe(480);
+    expect(dims.outH).toBe(852);
+  });
+
+  it('keeps relative player clock strictly in [0, trimDuration] without 0:22 / 0:13 overflow', () => {
+    const mid = computeRelativePlayerClock(22, 10, 34);
+    expect(mid.relTime).toBe(12);
+    expect(mid.trimDuration).toBe(24);
+    expect(mid.progressPct).toBe(50);
+
+    const overflow = computeRelativePlayerClock(45, 10, 34);
+    expect(overflow.relTime).toBe(24);
+    expect(overflow.relTime).toBeLessThanOrEqual(overflow.trimDuration);
+  });
+
+  it('formats Alignment metrics in Spanish without English keys or degree signs on ratios', () => {
+    expect(formatAlignmentMetric('elbow_deg', 162)).toEqual({ label: 'Ángulo de codo', formatted: '162°' });
+    expect(formatAlignmentMetric('shoulder_abduction_deg', 58)).toEqual({ label: 'Abducción de hombro', formatted: '58°' });
+    expect(formatAlignmentMetric('grip_ratio', 1.15)).toEqual({ label: 'Ancho de agarre', formatted: '1.15x' });
+    expect(formatAlignmentMetric('forearm_inward', 0.15)).toEqual({ label: 'Inclinación de antebrazo', formatted: '15%' });
   });
 });

@@ -1082,6 +1082,71 @@ def test_hip_thrust_lateral_5_cycles_115_to_174_with_occluded_ankle():
     assert result.get("total_reps") == 5
 
 
+def test_press_inclinado_mancuernas_no_hips_or_knees_5_reps():
+    """
+    'Press Inclinado con Mancuernas' in lateral plane cropped at waist (knee_vis=0.0, hip_vis=0.10)
+    with 5 elbow cycles 46 deg <-> 154 deg and progressive fatigue:
+    - must detect total_reps == 5 (never 0 / IDLE)
+    - RIR must be realistic (< 4.0)
+    - alignment_frames must NOT contain grip_ratio / forearm_inward and elbow_deg > 10 deg (never 0)
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    angles = [154.0] * 10
+    # 5 reps with increasing concentric duration (fatigue -> realistic RIR < 4)
+    for ecc_n, conc_n in [(16, 12), (16, 15), (16, 19), (16, 25), (16, 34)]:
+        angles.extend([154.0 - 108.0 * (k / ecc_n) for k in range(1, ecc_n + 1)])
+        angles.extend([46.0 + 108.0 * (k / conc_n) for k in range(1, conc_n + 1)])
+    angles.extend([154.0] * 10)
+    timestamps = [f * dt for f in range(len(angles))]
+
+    frames_keypoints = []
+    L_forearm = 0.18
+    for el_ang in angles:
+        sh_x, sh_y = 0.45, 0.35
+        el_x, el_y = 0.45, 0.58
+        rad = math.radians(el_ang)
+        wr_x = el_x + L_forearm * math.sin(rad)
+        wr_y = el_y - L_forearm * math.cos(rad)
+        frames_keypoints.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.94},
+            "left_elbow": {"x": el_x, "y": el_y, "score": 0.94},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.94},
+            "left_hip": {"x": 0.52, "y": 0.92, "score": 0.10},
+            "left_knee": {"x": 0.52, "y": 0.99, "score": 0.0},
+            "left_ankle": {"x": 0.52, "y": 0.99, "score": 0.0},
+            "left_ear": {"x": 0.42, "y": 0.25, "score": 0.92},
+            "right_shoulder": {"x": sh_x - 0.02, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": el_x - 0.02, "y": el_y, "score": 0.25},
+            "right_wrist": {"x": wr_x - 0.02, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.50, "y": 0.92, "score": 0.05},
+            "right_knee": {"x": 0.50, "y": 0.99, "score": 0.0},
+            "right_ankle": {"x": 0.50, "y": 0.99, "score": 0.0},
+            "right_ear": {"x": 0.40, "y": 0.25, "score": 0.25},
+            "nose": {"x": 0.41, "y": 0.27, "score": 0.90},
+        })
+
+    result = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_dumbbell_press",
+        exercise_name="Press Inclinado con Mancuernas",
+        target_muscle="chest",
+        load_type="dumbbell",
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert result.get("total_reps") == 5, f"Expected 5 reps, got {result.get('total_reps')}"
+    assert result["intensity_metrics"]["exact_rir"] < 4.0
+    af = result.get("alignment_frames", [])
+    assert len(af) == 2
+    for item in af:
+        assert item["metrics"]["elbow_deg"] > 10.0
+        assert "grip_ratio" not in item["metrics"]
+        assert "forearm_inward" not in item["metrics"]
+
+
 if __name__ == "__main__":
     test_incline_press_2_reps_in_13s()
     test_incline_press_4_reps_elbow_angle_55_to_150()
@@ -1096,3 +1161,4 @@ if __name__ == "__main__":
     test_frontal_incline_press_close_grip_triceps_shift()
     test_seated_10s_intro_preserves_clip_offset_timestamps_and_ffmpeg_bypass()
     test_hip_thrust_lateral_5_cycles_115_to_174_with_occluded_ankle()
+    test_press_inclinado_mancuernas_no_hips_or_knees_5_reps()

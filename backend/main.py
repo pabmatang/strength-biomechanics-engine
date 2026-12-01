@@ -516,7 +516,10 @@ def compute_valid_frame_bounds(
         dy = np.abs(np.diff(ay, prepend=ay[0]))
         cam_stable = np.hypot(dx, dy) <= max_cam_jump
 
-    valid_mask = (vis_scores >= min_vis) & (hip_vis >= min_hip_vis) & cam_stable
+    if is_upper_body:
+        valid_mask = (vis_scores >= min(min_vis, 0.50)) & cam_stable
+    else:
+        valid_mask = (vis_scores >= min_vis) & (hip_vis >= min_hip_vis) & cam_stable
 
     if is_seated_exercise and np.any(valid_mask):
         if all_smoothed is not None and "left_hip" in all_smoothed and "right_hip" in all_smoothed:
@@ -529,13 +532,15 @@ def compute_valid_frame_bounds(
         else:
             hip_y = None
 
+        kn_vis = np.asarray(primary_joints["knee"].get("score", np.zeros(n)), dtype=np.float64) if "knee" in primary_joints else np.zeros(n, dtype=np.float64)
+        both_hip_knee_vis = (hip_vis >= 0.65) & (kn_vis >= 0.65)
+
         standing_mask = np.zeros(n, dtype=bool)
-        if hip_y is not None and np.sum(valid_mask) >= 5:
-            seated_ref_hip_y = float(np.percentile(hip_y[valid_mask], 75))
-            standing_mask |= (hip_y < (seated_ref_hip_y - 0.14))
+        if hip_y is not None and np.sum(valid_mask & both_hip_knee_vis) >= 5:
+            seated_ref_hip_y = float(np.percentile(hip_y[valid_mask & both_hip_knee_vis], 75))
+            standing_mask |= both_hip_knee_vis & (hip_y < (seated_ref_hip_y - 0.14))
 
         if is_upper_body and all(k in primary_joints for k in ("hip", "knee", "ankle")):
-            kn_vis = np.asarray(primary_joints["knee"].get("score", np.zeros(n)), dtype=np.float64)
             kn_ang = np.empty(n, dtype=np.float64)
             for idx in range(n):
                 kn_ang[idx] = calculate_angle_2d(
@@ -543,7 +548,7 @@ def compute_valid_frame_bounds(
                     {"x": float(primary_joints["knee"]["x"][idx]), "y": float(primary_joints["knee"]["y"][idx])},
                     {"x": float(primary_joints["ankle"]["x"][idx]), "y": float(primary_joints["ankle"]["y"][idx])},
                 )
-            standing_mask |= ((kn_vis >= 0.45) & (kn_ang > 145.0))
+            standing_mask |= (both_hip_knee_vis & (kn_ang > 145.0))
 
         seated_candidate_mask = valid_mask & (~standing_mask)
         if int(np.sum(seated_candidate_mask)) >= max(5, int(n * 0.15)):
@@ -2695,33 +2700,36 @@ def process_kinematics(
             load_type = "free_weight"
     load_lower = load_type.lower()
     
-    # Universal Pattern & Body Region Classification
-    UPPER_BODY_KEYWORDS = [
-        "chest_press_machine", "bench_press", "incline_press", "machine_dips", "t_bar_row",
-        "seated_row", "lat_pulldown", "shoulder_press", "curl", "fly", "press", "bench",
-        "incline", "dips", "row", "remo", "pulldown", "pullup", "pullover", "t_bar",
-        "gironda", "face_pull", "chest", "shoulder", "deltoid", "triceps", "biceps",
-        "pec_deck", "pushdown"
-    ]
-    LOWER_BODY_EXCLUSIONS = [
-        "leg_press", "leg_extension", "leg_curl", "femoral", "squat", "hack", "rdl", "deadlift", "hip_thrust", "lunge", "bulgarian"
-    ]
+    # Universal Exercise Family Normalization ("push", "pull", "quad", "hip_hinge", "isolation_elbow")
+    ex_combined = f"{ex_lower} {str(exercise_name or '').lower()}"
+    if any(k in ex_combined for k in ["leg_press", "leg_extension", "squat", "hack", "bulgarian", "lunge", "sentadilla", "prensa", "cuádriceps", "cuadriceps"]):
+        exercise_family = "quad"
+    elif any(k in ex_combined for k in ["hip_thrust", "kas_glute", "glute_bridge", "rdl", "deadlift", "peso_muerto", "back_extension", "glute_kickback", "leg_curl", "femoral"]):
+        exercise_family = "hip_hinge"
+    elif any(k in ex_combined for k in ["biceps", "triceps", "curl", "pushdown", "extensión de tríceps", "extension de triceps", "predicador"]):
+        exercise_family = "isolation_elbow"
+    elif any(k in ex_combined for k in ["row", "remo", "pulldown", "pullup", "pullover", "t_bar", "gironda", "face_pull", "jalón", "jalon", "dominada"]):
+        exercise_family = "pull"
+    elif any(k in ex_combined for k in ["press", "bench", "incline", "inclinado", "banca", "dips", "fondos", "pec_deck", "chest", "pectoral", "shoulder", "hombro", "mancuerna", "multipower", "smith", "fly", "apertura"]):
+        exercise_family = "push"
+    elif target_muscle.lower() in ["quads", "hamstrings", "glutes", "calves", "abductors", "adductors"]:
+        exercise_family = "quad" if target_muscle.lower() == "quads" else "hip_hinge"
+    elif target_muscle.lower() in ["lats", "upper_back", "back"]:
+        exercise_family = "pull"
+    elif target_muscle.lower() in ["biceps", "triceps", "arms"]:
+        exercise_family = "isolation_elbow"
+    else:
+        exercise_family = "push"
 
-    is_upper_body = (
-        any(k in ex_lower for k in UPPER_BODY_KEYWORDS) or
-        target_muscle.lower() in ["chest", "pectorals", "back", "lats", "upper_back", "shoulders", "deltoids", "biceps", "triceps"]
-    ) and not any(k in ex_lower for k in LOWER_BODY_EXCLUSIONS)
+    is_upper_body = exercise_family in ("push", "pull", "isolation_elbow")
     body_region = "upper" if is_upper_body else "lower"
 
-    is_pattern_a = is_upper_body and (
-        any(k in ex_lower for k in [
-            "row", "pulldown", "pullup", "pullover", "curl", "t_bar", "gironda", "face_pull"
-        ]) or target_muscle.lower() in ["lats", "upper_back", "biceps"]
+    is_pattern_a = (exercise_family == "pull") or (
+        exercise_family == "isolation_elbow" and any(k in ex_combined for k in ["biceps", "curl"])
     )
-
     is_pattern_b = is_upper_body and not is_pattern_a
     is_pattern_c = not is_upper_body
-    is_hip_thrust = (not is_upper_body) and any(k in ex_lower for k in ["hip_thrust", "kas_glute", "glute_bridge", "bridge", "thrust", "kas"])
+    is_hip_thrust = (not is_upper_body) and any(k in ex_combined for k in ["hip_thrust", "kas_glute", "glute_bridge", "bridge", "thrust", "kas"])
 
     vl = vlm_result.get("visual_landmarks", {}) if vlm_result else {}
     vlm_hands_above = bool(
@@ -4206,11 +4214,11 @@ def process_kinematics(
 
     eff_fps_dyn = (1.0 / max(1e-3, float(np.median(np.diff(timestamps))))) if len(timestamps) > 1 else 24.0
 
-    # Frontal close-grip / forearm inward detection for pushing exercises (incline_press, chest_press_machine, bench_press, shoulder_press_machine)
+    # Frontal close-grip / forearm inward detection ONLY when camera_plane == "frontal"
     is_narrow_grip = False
     grip_ratio_val = None
     forearm_inward_val = None
-    if is_pattern_b and all_smoothed is not None and all(k in all_smoothed for k in ("left_shoulder", "right_shoulder", "left_wrist", "right_wrist", "left_elbow", "right_elbow")):
+    if is_pattern_b and camera_plane == "frontal" and all_smoothed is not None and all(k in all_smoothed for k in ("left_shoulder", "right_shoulder", "left_wrist", "right_wrist", "left_elbow", "right_elbow")):
         s_l = all_smoothed["left_shoulder"]
         s_r = all_smoothed["right_shoulder"]
         w_l = all_smoothed["left_wrist"]
@@ -4247,10 +4255,11 @@ def process_kinematics(
 
         if is_pattern_b:
             angles_dict = {"elbow_deg": el_deg, "shoulder_abduction_deg": hu_deg}
-            if grip_ratio_val is not None:
-                angles_dict["grip_ratio"] = grip_ratio_val
-            if forearm_inward_val is not None:
-                angles_dict["forearm_inward"] = forearm_inward_val
+            if camera_plane == "frontal":
+                if grip_ratio_val is not None:
+                    angles_dict["grip_ratio"] = grip_ratio_val
+                if forearm_inward_val is not None:
+                    angles_dict["forearm_inward"] = forearm_inward_val
             overlays = [
                 {"from": "shoulder", "to": "elbow", "label": f"Hombro {hu_deg:.0f}°"},
                 {"from": "elbow", "to": "wrist", "label": f"Codo {el_deg:.0f}°"},
@@ -4737,8 +4746,10 @@ def process_kinematics(
                 primary_short_label = "P"
                 secondary_short_label = "T"
                 if tot_d > 0.005:
-                    primary_pct = round((f_d_sh / tot_d) * 100.0, 1)
-                    secondary_pct = round((f_d_el / tot_d) * 100.0, 1)
+                    # Minimum eps smoothing at near-vertical lockout so tiny denominators never produce 98%/2%
+                    eps_lock = 0.03 if tot_d < 0.04 else 0.0
+                    primary_pct = round(((f_d_sh + eps_lock * 0.70) / (tot_d + eps_lock)) * 100.0, 1)
+                    secondary_pct = round(100.0 - primary_pct, 1)
                 else:
                     primary_pct = 70.0
                     secondary_pct = 30.0

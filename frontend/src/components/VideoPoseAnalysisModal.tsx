@@ -52,7 +52,7 @@ import {
 import { ResistanceCurveEditor } from './ResistanceCurveEditor';
 import { type MachineResistanceProfile } from '../utils/machinePhysicsEngine';
 import { isSuperUserMode } from '../utils/superuserCurveStore';
-import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim } from '../utils/videoCompressor';
+import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric } from '../utils/videoCompressor';
 import {
   analyzeVideoWithModal,
   requestCoachReviewWithModal,
@@ -1654,8 +1654,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         setPipelineMessage(`Optimizando vídeo (${(file.size / (1024 * 1024)).toFixed(0)} MB)...`);
         const preparedBlob = await trimAndCompressVideo(file, trimStart, trimEnd, {
           maxWidth: 480,
-          targetFps: 24,
-          bitrate: 900_000,
+          targetFps: 15,
+          bitrate: 800_000,
           maxDurationSec: MAX_ANALYSIS_CLIP_SECONDS,
           onProgress: (pct) => {
             setPipelineProgress(Math.max(5, Math.min(35, Math.round(pct * 0.35))));
@@ -2316,7 +2316,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     const video = videoElementRef.current;
     if (!video) return;
     const current = video.currentTime || 0;
-    const effectiveMax = Math.min(videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS, MAX_ANALYSIS_CLIP_SECONDS);
+    if (analysisData && trimEnd > trimStart) {
+      const newTime = clampPlayerTimeToTrim(current + seconds, trimStart, trimEnd, true);
+      safeSeekVideo(newTime);
+      return;
+    }
+    const effectiveMax = videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS;
     const newTime = Math.max(0.04, Math.min(effectiveMax, current + seconds));
     safeSeekVideo(newTime);
   };
@@ -2324,8 +2329,14 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const handleScrubChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const video = videoElementRef.current;
     if (!video) return;
-    const effectiveMax = Math.min(videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS, MAX_ANALYSIS_CLIP_SECONDS);
-    const target = Math.min(effectiveMax, Math.max(0.04, parseFloat(e.target.value)));
+    const val = parseFloat(e.target.value);
+    if (analysisData && trimEnd > trimStart) {
+      const target = clampPlayerTimeToTrim(trimStart + val, trimStart, trimEnd, true);
+      safeSeekVideo(target);
+      return;
+    }
+    const effectiveMax = videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS;
+    const target = Math.min(effectiveMax, Math.max(0.04, val));
     safeSeekVideo(target);
   };
 
@@ -2409,7 +2420,10 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
   if (!isOpen) return null;
 
-  const effectiveTotalDuration = Math.min(videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS, MAX_ANALYSIS_CLIP_SECONDS);
+  const { relTime: playerRelTime, trimDuration: playerTrimDuration } = (analysisData && trimEnd > trimStart)
+    ? computeRelativePlayerClock(videoCurrentTime, trimStart, trimEnd)
+    : { relTime: Math.max(0, videoCurrentTime), trimDuration: videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS };
+  const effectiveTotalDuration = playerTrimDuration;
   const scrubberProgress = effectiveTotalDuration > 0
     ? Math.min(100, Math.max(0, (Math.min(videoCurrentTime, effectiveTotalDuration) / effectiveTotalDuration) * 100))
     : 0;
@@ -3674,7 +3688,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   min={0}
                   max={effectiveTotalDuration}
                   step={0.05}
-                  value={videoCurrentTime}
+                  value={analysisData ? playerRelTime : videoCurrentTime}
                   onChange={handleScrubChange}
                   className="w-full h-2 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-cyan-400 z-10"
                 />
@@ -3732,7 +3746,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   >
                     <FastForward className="w-3.5 h-3.5" />
                   </button>
-                  <span>{formatVideoTime(videoCurrentTime)} / {formatVideoTime(effectiveTotalDuration)}</span>
+                  <span>{formatVideoTime(analysisData ? playerRelTime : videoCurrentTime)} / {formatVideoTime(effectiveTotalDuration)}</span>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -4555,11 +4569,16 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               <span className="text-[11px] font-bold text-white block">{af.label || af.title}</span>
                               {(af.metrics || af.angles) && (
                                 <div className="flex flex-wrap gap-1">
-                                  {Object.entries(af.metrics || af.angles || {}).map(([mKey, mVal]) => (
-                                    <span key={mKey} className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
-                                      {mKey.replace(/_deg$/, '').replace(/_/g, ' ')}: {Math.round(Number(mVal))}°
-                                    </span>
-                                  ))}
+                                  {Object.entries(af.metrics || af.angles || {})
+                                    .filter(([mKey]) => analysisData?.camera_plane === 'frontal' || (mKey !== 'grip_ratio' && mKey !== 'forearm_inward'))
+                                    .map(([mKey, mVal]) => {
+                                      const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
+                                      return (
+                                        <span key={mKey} className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
+                                          {label}: {formatted}
+                                        </span>
+                                      );
+                                    })}
                                 </div>
                               )}
                               {af.clinical_note ? (
