@@ -1094,18 +1094,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [showMachineClassifierModal, setShowMachineClassifierModal] = useState<boolean>(false);
   const [customTensionProfile, setCustomTensionProfile] = useState<string | null>(null);
 
-  const handleCueClick = (cue: TimelineCue) => {
-    setActiveTimelineCue(cue);
-    if (videoElementRef.current) {
-      const r = resolveEffectivePlayerRange(frozenTrimRangeRef.current, createFrozenTrimRange(trimStart, trimEnd));
-      const targetRel = Math.max(0, Math.min(r.duration, cue.timestamp_sec - 1.0));
-      const targetTime = clampPlayerTimeToTrim(r.start + targetRel, r.start, r.end, true);
-      safeSeekVideo(targetTime);
-      handleSpeedChange(0.5);
-      videoElementRef.current.play().then(() => setIsVideoPlaying(true)).catch(() => {});
-    }
-  };
-
   // Zoom & Pan & Overlays
   const [zoom, setZoom] = useState<number>(1);
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -1209,6 +1197,23 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       pendingSeekTimeRef.current = clamped;
     }
   }, [analysisData, trimStart, trimEnd]);
+
+  const seekToRelative = useCallback((relSec: number) => {
+    const r = resolveEffectivePlayerRange(frozenTrimRangeRef.current, createFrozenTrimRange(trimStart, trimEnd));
+    const clampedRel = Math.max(0, Math.min(r.duration, relSec));
+    const targetTime = clampPlayerTimeToTrim(r.start + clampedRel, r.start, r.end, true);
+    safeSeekVideo(targetTime);
+  }, [trimStart, trimEnd, safeSeekVideo]);
+
+  const handleCueClick = (cue: TimelineCue) => {
+    setActiveTimelineCue(cue);
+    if (videoElementRef.current) {
+      seekToRelative(Math.max(0, cue.timestamp_sec - 1.0));
+      handleSpeedChange(0.5);
+      videoElementRef.current.play().then(() => setIsVideoPlaying(true)).catch(() => {});
+    }
+  };
+
   const smoothLineYRef = useRef<number | null>(null);
 
   // Cleanup on close
@@ -1316,16 +1321,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         setPipelineProgress(100);
         setBackendReadyWhileCheckIn(false);
         pendingAnalysisResultRef.current = null;
-
-        if (resData.active_window && resData.active_window.start_sec > 3.0 && (!range || range.startTime <= 0.1)) {
-          const awStart = Math.max(0, resData.active_window.start_sec);
-          const awEnd = Math.max(awStart + 0.5, resData.active_window.end_sec);
-          setTrimStart(awStart);
-          setTrimEnd(awEnd);
-          setHasSuggestedActiveWindow(true);
-        } else {
-          setHasSuggestedActiveWindow(false);
-        }
+        setHasSuggestedActiveWindow(false);
 
         const detectedName = resData.vlm_analysis?.detected_exercise_name || (resData as any).detected_exercise_type;
         if (detectedName && !manualActive && !catalogMachine && (!defaultExerciseId || defaultExerciseId === 'auto')) {
@@ -2338,9 +2334,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     const video = videoElementRef.current;
     if (!video) return;
     const val = parseFloat(e.target.value);
-    if (analysisData && trimEnd > trimStart) {
-      const target = clampPlayerTimeToTrim(trimStart + val, trimStart, trimEnd, true);
-      safeSeekVideo(target);
+    if (analysisData) {
+      seekToRelative(val);
       return;
     }
     const effectiveMax = videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS;
@@ -3680,6 +3675,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   </div>
 
                   {/* Single Primary CTA */}
+                  <p className="text-[10px] text-slate-400 text-center">
+                    Recorta justo desde la 1ª repetición hasta soltar la carga para máxima precisión.
+                  </p>
                   <button
                     type="button"
                     onClick={handleStartAnalysis}
@@ -4096,16 +4094,40 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
             {/* ============================================================== */}
             {activeView === 'velocity' && (
               <>
-                {/* Superuser / Dev-only GPU Pipeline Timings */}
+                {/* Superuser / Dev-only GPU Pipeline Timings & Fixture Export */}
                 {isSuperUser && analysisData?.timings && (
-                  <div className="px-3 py-1.5 rounded-xl bg-slate-950/90 border border-cyan-500/30 text-[10px] font-mono text-cyan-200 flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span className="font-bold text-cyan-400">DEV GPU:</span>
-                    {typeof analysisData.timings.compress_s === 'number' && <span>comp {analysisData.timings.compress_s.toFixed(2)}s</span>}
-                    {typeof analysisData.timings.upload_s === 'number' && <span>up {analysisData.timings.upload_s.toFixed(2)}s</span>}
-                    <span>ffmpeg {analysisData.timings.ffmpeg_s.toFixed(2)}s</span>
-                    <span>det {analysisData.timings.det_s.toFixed(2)}s</span>
-                    <span>pose {analysisData.timings.pose_s.toFixed(2)}s</span>
-                    <span>total {analysisData.timings.total_s.toFixed(2)}s</span>
+                  <div className="px-3 py-1.5 rounded-xl bg-slate-950/90 border border-cyan-500/30 text-[10px] font-mono text-cyan-200 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="font-bold text-cyan-400">DEV GPU:</span>
+                      {typeof analysisData.timings.compress_s === 'number' && <span>comp {analysisData.timings.compress_s.toFixed(2)}s</span>}
+                      {typeof analysisData.timings.upload_s === 'number' && <span>up {analysisData.timings.upload_s.toFixed(2)}s</span>}
+                      <span>ffmpeg {analysisData.timings.ffmpeg_s.toFixed(2)}s</span>
+                      <span>det {analysisData.timings.det_s.toFixed(2)}s</span>
+                      <span>pose {analysisData.timings.pose_s.toFixed(2)}s</span>
+                      <span>total {analysisData.timings.total_s.toFixed(2)}s</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const payload = (analysisData as any).fixture_export || {
+                          exercise_type: analysisData.detected_exercise_type || selectedExerciseId,
+                          expected_duration_s: activePlayerRange.duration,
+                          expected_reps: analysisData.total_reps,
+                          camera_plane: analysisData.camera_plane,
+                          frames_keypoints: analysisData.frames.map((fr) => fr.keypoints_norm),
+                        };
+                        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `fixture_${payload.exercise_type || 'clip'}_${Date.now()}.json`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 font-bold"
+                    >
+                      Descargar JSON Keypoints
+                    </button>
                   </div>
                 )}
 
@@ -4127,8 +4149,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 {/* Perceived vs Real VBT RIR Comparison (Bloque 2) */}
                 {perceivedRir !== null && analysisData && (() => {
                   const realRir = Number(analysisData.intensity_metrics?.exact_rir ?? analysisData.intensity_audit?.rir_estimated ?? 2);
+                  const lowConfidence = analysisData.intensity_metrics?.vbt_confidence === 'low';
                   const diff = Math.abs(perceivedRir - realRir);
-                  const isAccurate = diff < 2.0;
+                  const isAccurate = diff < 2.0 || lowConfidence;
                   return (
                     <div className={`p-3 rounded-2xl border text-xs flex items-center justify-between gap-2 ${
                       isAccurate
@@ -4140,8 +4163,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                           RIR Percibido vs. RIR Real (VBT)
                         </span>
                         <span className="font-bold">
-                          Sentiste {perceivedRirLabel} · VBT estima RIR {realRir.toFixed(0)} —{' '}
-                          {isAccurate ? 'Calibración precisa' : `Desviación de ${diff.toFixed(1)} pts`}
+                          {lowConfidence && perceivedRir <= 1
+                            ? `Sentiste ${perceivedRirLabel} · Ángulo frontal o pocas reps: usa el RIR percibido como referencia principal`
+                            : `Sentiste ${perceivedRirLabel} · VBT estima RIR ${realRir.toFixed(0)} — ${isAccurate ? 'Calibración precisa' : `Desviación de ${diff.toFixed(1)} pts`}`}
                         </span>
                       </div>
                     </div>
@@ -4514,7 +4538,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               if (videoElementRef.current) {
                                 videoElementRef.current.pause();
                                 setIsVideoPlaying(false);
-                                safeSeekVideo(clampPlayerTimeToTrim(trimStart + Math.max(0, af.timestamp_sec), trimStart, trimEnd, true));
+                                seekToRelative(Math.max(0, af.timestamp_sec));
                               }
                             }}
                             className="text-left rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-500/50 transition overflow-hidden flex flex-col"

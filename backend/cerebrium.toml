@@ -1,7 +1,7 @@
 [cerebrium.deployment]
 name = "biomechanics-engine"
 python_version = "3.11"
-include = ["main.py", "cerebrium.toml"]
+include = ["main.py", "rep_counter.py", "cerebrium.toml"]
 exclude = [".*", "__pycache__", "*.pyc", "motionbert_3d.py"]
 
 [cerebrium.hardware]

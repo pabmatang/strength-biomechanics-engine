@@ -32,6 +32,7 @@ import torch
 from PIL import Image
 from transformers import AutoImageProcessor, AutoModelForObjectDetection, VitPoseForPoseEstimation
 import requests
+from rep_counter import select_end_effector, compute_pca1_signal, count_reps_sliding_window
 
 # ---------------------------------------------------------------------------
 # 1. Hardware Detection & Global Model Initialization
@@ -602,7 +603,8 @@ def extract_push_snapshot_frames(
 
 def compute_vbt_and_rom_metrics(
     repetitions_summary: List[Dict[str, Any]],
-    weight_kg: Optional[float] = None
+    weight_kg: Optional[float] = None,
+    camera_plane: str = "lateral_right"
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[float]]:
     """
     Computes VBT velocity loss, RIR/RPE, and ROM comparison strictly from the
@@ -620,6 +622,7 @@ def compute_vbt_and_rom_metrics(
             "delta_v_rep": 0.0,
             "estimated_1rm_kg": None,
             "velocity_loss_pct": 0.0,
+            "vbt_confidence": "low",
             "first_rep_vel": 0.0,
             "v_best": 0.0,
             "last_rep_vel": 0.0,
@@ -687,6 +690,7 @@ def compute_vbt_and_rom_metrics(
             for r in repetitions_summary:
                 r["sticking_point_sec"] = None
 
+        vbt_confidence = "low" if (N < 3 or (camera_plane == "frontal" and vel_loss < 8.0)) else "high"
         intensity_metrics = {
             "estimated_rir": rir_str,
             "estimated_rpe": exact_rpe,
@@ -695,6 +699,7 @@ def compute_vbt_and_rom_metrics(
             "delta_v_rep": round(float(max(1.0, (v_initial_best - v_last) / max(1, N - 1))), 1),
             "estimated_1rm_kg": estimated_1rm_kg,
             "velocity_loss_pct": vel_loss,
+            "vbt_confidence": vbt_confidence,
             "first_rep_vel": round(first_rep_vel, 1),
             "v_best": round(v_initial_best, 1),
             "last_rep_vel": round(v_last, 1),
@@ -716,6 +721,7 @@ def compute_vbt_and_rom_metrics(
             "delta_v_rep": 0.0,
             "estimated_1rm_kg": None,
             "velocity_loss_pct": 0.0,
+            "vbt_confidence": "low",
             "first_rep_vel": round(v_last, 1),
             "v_best": round(v_last, 1),
             "last_rep_vel": round(v_last, 1),
@@ -2467,7 +2473,8 @@ def process_kinematics(
     gemini_api_key: Optional[str] = None,
     video_path: Optional[str] = None,
     exercise_name: Optional[str] = None,
-    run_vlm: bool = False
+    run_vlm: bool = False,
+    export_fixture: bool = False
 ):
     """
     Capa 1: Visión 2D Pura e Inmutable sobre ViTPose + RT-DETR.
@@ -2749,18 +2756,28 @@ def process_kinematics(
             np.asarray(all_smoothed["left_shoulder"]["x"], dtype=np.float64) -
             np.asarray(all_smoothed["right_shoulder"]["x"], dtype=np.float64)
         )
-        if athlete_boxes and len(athlete_boxes) == n_frames:
-            _bw_arr = np.maximum(0.08, np.array([
-                abs(float(b.get("x2", 0.7)) - float(b.get("x1", 0.3))) for b in athlete_boxes
-            ], dtype=np.float64))
-        else:
-            _all_xs = np.column_stack([
-                np.asarray(all_smoothed[k]["x"], dtype=np.float64)
-                for k in ("left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist")
-            ])
-            _bw_arr = np.maximum(0.08, np.max(_all_xs, axis=1) - np.min(_all_xs, axis=1))
-        _sh_bbox_ratio = float(np.median(_sh_span_x / _bw_arr))
-        if _bilat_vis >= 0.65 and _sh_bbox_ratio >= 0.22:
+        _fore_l = np.hypot(
+            np.asarray(all_smoothed["left_elbow"]["x"], dtype=np.float64) - np.asarray(all_smoothed["left_wrist"]["x"], dtype=np.float64),
+            np.asarray(all_smoothed["left_elbow"]["y"], dtype=np.float64) - np.asarray(all_smoothed["left_wrist"]["y"], dtype=np.float64),
+        )
+        _fore_r = np.hypot(
+            np.asarray(all_smoothed["right_elbow"]["x"], dtype=np.float64) - np.asarray(all_smoothed["right_wrist"]["x"], dtype=np.float64),
+            np.asarray(all_smoothed["right_elbow"]["y"], dtype=np.float64) - np.asarray(all_smoothed["right_wrist"]["y"], dtype=np.float64),
+        )
+        _hum_l = np.hypot(
+            np.asarray(all_smoothed["left_shoulder"]["x"], dtype=np.float64) - np.asarray(all_smoothed["left_elbow"]["x"], dtype=np.float64),
+            np.asarray(all_smoothed["left_shoulder"]["y"], dtype=np.float64) - np.asarray(all_smoothed["left_elbow"]["y"], dtype=np.float64),
+        )
+        _hum_r = np.hypot(
+            np.asarray(all_smoothed["right_shoulder"]["x"], dtype=np.float64) - np.asarray(all_smoothed["right_elbow"]["x"], dtype=np.float64),
+            np.asarray(all_smoothed["right_shoulder"]["y"], dtype=np.float64) - np.asarray(all_smoothed["right_elbow"]["y"], dtype=np.float64),
+        )
+        _med_fore_l = float(np.median(_fore_l))
+        _med_fore_r = float(np.median(_fore_r))
+        _fore_ratio = (_med_fore_l / max(1e-4, _med_fore_r)) if _med_fore_r > 1e-4 else 0.0
+        _median_arm_len = max(1e-4, float(np.median(0.5 * ((_hum_l + _fore_l) + (_hum_r + _fore_r)))))
+        _med_sh_span = float(np.median(_sh_span_x))
+        if _bilat_vis >= 0.70 and (0.72 <= _fore_ratio <= 1.38) and _med_sh_span >= 0.45 * _median_arm_len:
             camera_plane = "frontal"
         elif camera_plane == "frontal":
             camera_plane = "lateral_right"
@@ -3251,113 +3268,37 @@ def process_kinematics(
     min_rep_frames = max(3, int(round((0.75 if is_pattern_a else (0.85 if is_pattern_c else 0.90)) * eff_fps)))
 
     # -------------------------------------------------------------------------
-    # Universal PCA-1 End-Effector Trajectory Rep & Extrema Engine
+    # Universal PCA-1 End-Effector Trajectory Rep & Extrema Engine (rep_counter)
     # -------------------------------------------------------------------------
     pca_smooth = None
     pca_rep_windows: List[Tuple[int, int, int]] = []
     pca_p95_p5 = 0.0
     if (valid_end_idx - valid_start_idx + 1) >= 7:
-        v_sl = slice(valid_start_idx, valid_end_idx + 1)
-        if is_upper_body:
-            wl_vis = float(np.median(all_smoothed["left_wrist"]["score"][v_sl]))
-            wr_vis = float(np.median(all_smoothed["right_wrist"]["score"][v_sl]))
-            sl_vis = float(np.median(all_smoothed["left_shoulder"]["score"][v_sl]))
-            sr_vis = float(np.median(all_smoothed["right_shoulder"]["score"][v_sl]))
-            if min(wl_vis, wr_vis, sl_vis, sr_vis) >= 0.55:
-                eff_x = 0.5 * (
-                    (np.asarray(all_smoothed["left_wrist"]["x"], dtype=np.float64) - np.asarray(all_smoothed["left_shoulder"]["x"], dtype=np.float64)) +
-                    (np.asarray(all_smoothed["right_wrist"]["x"], dtype=np.float64) - np.asarray(all_smoothed["right_shoulder"]["x"], dtype=np.float64))
-                )
-                eff_y = 0.5 * (
-                    (np.asarray(all_smoothed["left_wrist"]["y"], dtype=np.float64) - np.asarray(all_smoothed["left_shoulder"]["y"], dtype=np.float64)) +
-                    (np.asarray(all_smoothed["right_wrist"]["y"], dtype=np.float64) - np.asarray(all_smoothed["right_shoulder"]["y"], dtype=np.float64))
-                )
-            else:
-                eff_x = np.asarray(primary_joints["wrist"]["x"], dtype=np.float64) - np.asarray(primary_joints["shoulder"]["x"], dtype=np.float64)
-                eff_y = np.asarray(primary_joints["wrist"]["y"], dtype=np.float64) - np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
-        elif any(k in ex_combined for k in ("leg_extension", "seated_leg_curl", "leg_curl")):
-            eff_x = np.asarray(primary_joints["ankle"]["x"], dtype=np.float64) - np.asarray(primary_joints["knee"]["x"], dtype=np.float64)
-            eff_y = np.asarray(primary_joints["ankle"]["y"], dtype=np.float64) - np.asarray(primary_joints["knee"]["y"], dtype=np.float64)
-        else:
-            eff_x = np.asarray(primary_joints["hip"]["x"], dtype=np.float64)
-            eff_y = np.asarray(primary_joints["hip"]["y"], dtype=np.float64)
-
-        pts_v_pca = np.column_stack([eff_x[v_sl] - np.mean(eff_x[v_sl]), eff_y[v_sl] - np.mean(eff_y[v_sl])])
-        if (np.ptp(eff_x[v_sl]) + np.ptp(eff_y[v_sl])) > 0.015:
-            cov_pca = np.cov(pts_v_pca, rowvar=False)
-            ev_vals, ev_vecs = np.linalg.eigh(cov_pca)
-            v_pca = ev_vecs[:, int(np.argmax(ev_vals))]
-            pts_all_pca = np.column_stack([eff_x - np.mean(eff_x[v_sl]), eff_y - np.mean(eff_y[v_sl])])
-            proj_raw = pts_all_pca @ v_pca
-            if is_pattern_a:
-                if np.ptp(clean_el[v_sl]) >= 15.0:
-                    c_p = np.corrcoef(proj_raw[v_sl], -clean_el[v_sl])[0, 1]
-                    if not np.isnan(c_p) and c_p < 0:
-                        proj_raw = -proj_raw
-                elif v_pca[1] > 0:
-                    proj_raw = -proj_raw
-            else:
-                # Prefer correlating with 2D primary joint angle when it has clear ROM (>=25 deg);
-                # when foreshortened (<25 deg, e.g. frontal 91° or oblique 7°), orient upward (-y) as positive.
-                if np.ptp(clean_primary[v_sl]) >= 25.0:
-                    c_p = np.corrcoef(proj_raw[v_sl], clean_primary[v_sl])[0, 1]
-                    if not np.isnan(c_p) and c_p < 0:
-                        proj_raw = -proj_raw
-                elif v_pca[1] > 0:
-                    proj_raw = -proj_raw
-
-            sg_pca_win = max(5, int(round(0.45 * eff_fps)))
-            if sg_pca_win % 2 == 0:
-                sg_pca_win += 1
-            sg_pca_win = min(sg_pca_win, len(proj_raw) if len(proj_raw) % 2 == 1 else len(proj_raw) - 1)
-            if sg_pca_win >= 5:
-                pca_smooth = scipy.signal.savgol_filter(proj_raw, window_length=sg_pca_win, polyorder=2)
-            else:
-                pca_smooth = proj_raw.copy()
-
-            pca_seg = pca_smooth[v_sl]
-            pca_p95_p5 = float(np.percentile(pca_seg, 95) - np.percentile(pca_seg, 5))
-            if pca_p95_p5 >= 0.035:
-                pca_prom = max(0.28 * pca_p95_p5, 0.015)
-                pca_dist = max(3, int(round(0.75 * eff_fps)))
-                pad_p = min(4, len(pca_seg) - 1)
-                pca_pad = np.pad(pca_seg, pad_width=pad_p, mode='reflect') if pad_p >= 1 else pca_seg
-                pk_p_pad, _ = scipy.signal.find_peaks(pca_pad, prominence=pca_prom, distance=pca_dist)
-                vl_p_pad, _ = scipy.signal.find_peaks(-pca_pad, prominence=pca_prom, distance=pca_dist)
-                pk_pca = sorted(set(valid_start_idx + max(0, min(len(pca_seg) - 1, int(x) - pad_p)) for x in pk_p_pad))
-                vl_pca = sorted(set(valid_start_idx + max(0, min(len(pca_seg) - 1, int(x) - pad_p)) for x in vl_p_pad))
-
-                if len(pk_pca) >= 1 and not any(v < pk_pca[0] for v in vl_pca):
-                    v0_p = valid_start_idx + int(np.argmin(pca_smooth[valid_start_idx : pk_pca[0] + 1]))
-                    if float(pca_smooth[pk_pca[0]] - pca_smooth[v0_p]) >= pca_prom * 0.75:
-                        vl_pca = [v0_p] + vl_pca
-                if len(vl_pca) >= 1 and not any(p > vl_pca[-1] for p in pk_pca):
-                    pe_p = vl_pca[-1] + int(np.argmax(pca_smooth[vl_pca[-1] : valid_end_idx + 1]))
-                    if float(pca_smooth[pe_p] - pca_smooth[vl_pca[-1]]) >= pca_prom * 0.65:
-                        pk_pca.append(pe_p)
-
-                prev_pk_p = valid_start_idx
-                for idx_vp, vf_p in enumerate(vl_pca):
-                    c_pks = [p for p in pk_pca if p > vf_p and (timestamps[p] - timestamps[vf_p]) >= 0.25]
-                    if not c_pks:
-                        continue
-                    pf_p = c_pks[0]
-                    if float(pca_smooth[pf_p] - pca_smooth[vf_p]) < pca_prom * 0.65:
-                        continue
-                    if idx_vp == 0:
-                        pre_max_p = float(np.max(pca_smooth[valid_start_idx : vf_p + 1]))
-                        if pre_max_p - float(pca_smooth[vf_p]) >= pca_prom * 0.70:
-                            sf_p = valid_start_idx
-                            for f_sc in range(valid_start_idx, vf_p):
-                                if pre_max_p - float(pca_smooth[f_sc]) >= 0.10 * (pre_max_p - float(pca_smooth[vf_p])):
-                                    sf_p = max(valid_start_idx, f_sc - 1)
-                                    break
-                        else:
-                            sf_p = vf_p
-                    else:
-                        sf_p = max(prev_pk_p, valid_start_idx)
-                    pca_rep_windows.append((sf_p, vf_p, pf_p))
-                    prev_pk_p = pf_p
+        eff_x, eff_y = select_end_effector(
+            all_smoothed=all_smoothed,
+            primary_joints=primary_joints,
+            is_upper_body=is_upper_body,
+            ex_combined=ex_combined,
+            valid_start=valid_start_idx,
+            valid_end=valid_end_idx,
+        )
+        pca_smooth = compute_pca1_signal(
+            eff_x=eff_x,
+            eff_y=eff_y,
+            valid_start=valid_start_idx,
+            valid_end=valid_end_idx,
+            effective_fps=eff_fps,
+            is_pattern_a=is_pattern_a,
+            clean_primary_angle=clean_el if is_pattern_a else clean_primary,
+        )
+        if pca_smooth is not None:
+            pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
+                pca_smooth=pca_smooth,
+                timestamps=timestamps,
+                valid_start=valid_start_idx,
+                valid_end=valid_end_idx,
+                effective_fps=eff_fps,
+            )
 
     push_rep_windows: List[Tuple[int, int, int]] = []
     if is_pattern_b and len(pca_rep_windows) >= 1 and (np.ptp(clean_el[valid_start_idx : valid_end_idx + 1]) < 35.0 or len(pca_rep_windows) >= 2):
@@ -4186,6 +4127,22 @@ def process_kinematics(
                     force_dy = float(u_pull[1])
                     force_dir_name = "adaptive_pull_resistance"
 
+    _clip_dur_s = float(timestamps[-1] - timestamps[0]) if len(timestamps) > 1 else 0.0
+    if _clip_dur_s > 0.0 and len(repetitions_summary) > 0:
+        _sum_all_t = sum(
+            float(_r.get("eccentric_sec", 0.0)) + float(_r.get("pause_sec", 0.0)) + float(_r.get("concentric_sec", 0.0))
+            for _r in repetitions_summary
+        )
+        if _sum_all_t > _clip_dur_s and _sum_all_t > 1e-4:
+            _sc = _clip_dur_s / _sum_all_t
+            for _r in repetitions_summary:
+                _r["eccentric_sec"] = round(float(_r.get("eccentric_sec", 0.0)) * _sc, 2)
+                _r["pause_sec"] = round(float(_r.get("pause_sec", 0.0)) * _sc, 2)
+                _r["pause_time_s"] = _r["pause_sec"]
+                _r["concentric_sec"] = round(float(_r.get("concentric_sec", 0.0)) * _sc, 2)
+                _r["concentric_time_s"] = _r["concentric_sec"]
+                _r["duration_sec"] = round(min(float(_r.get("duration_sec", _clip_dur_s)), _clip_dur_s), 2)
+
     # 8. Velocity-Based Training (VBT) Precision Engine
     # Map V_fail by mechanical movement pattern:
     # - press / bench_press / chest_press_machine / dips: 28.0 °/s
@@ -4204,7 +4161,8 @@ def process_kinematics(
 
     intensity_metrics, rep_comparison, estimated_1rm_kg = compute_vbt_and_rom_metrics(
         repetitions_summary=repetitions_summary,
-        weight_kg=weight_kg
+        weight_kg=weight_kg,
+        camera_plane=camera_plane
     )
 
     # Extract 2 Key Static Snapshots (Max Stretch & Max Peak / Lockout) strictly inside a validated rep
@@ -5294,7 +5252,7 @@ def process_kinematics(
         "reference_segment": "static_background"
     }
 
-    return sanitize_for_json({
+    res_dict = {
         "fps": round(eff_fps_dyn, 2),
         "total_duration_sec": round(float(timestamps[-1] - timestamps[0]), 4) if len(timestamps) > 1 else 0.0,
         "duration": round(float(timestamps[-1] - timestamps[0]), 2) if timestamps else 0.0,
@@ -5340,7 +5298,17 @@ def process_kinematics(
         "vlm_mode": vlm_mode,
         "vlm_model_used": vlm_model_used,
         "frames": frames_output
-    })
+    }
+    if export_fixture or os.environ.get("EXPORT_FIXTURE") == "1":
+        res_dict["fixture_export"] = {
+            "exercise_type": exercise_type,
+            "expected_duration_s": round(float(timestamps[-1] - timestamps[0]), 4) if len(timestamps) > 1 else 0.0,
+            "timestamps": [round(float(t), 4) for t in timestamps],
+            "raw_keypoints": raw_keypoints,
+            "img_w": img_w,
+            "img_h": img_h,
+        }
+    return sanitize_for_json(res_dict)
 
 # ---------------------------------------------------------------------------
 # 4. Helper & Cerebrium Endpoint Definition
@@ -5795,6 +5763,8 @@ def analyze(
         is_manual_override = bool(payload.get("is_manual_override", is_manual_override))
         gemini_api_key = payload.get("gemini_api_key") or kwargs.get("gemini_api_key") or gemini_api_key or os.environ.get("GEMINI_API_KEY", "").strip()
         run_vlm = bool(payload.get("run_vlm", run_vlm))
+        export_fixture = bool(payload.get("export_fixture", kwargs.get("export_fixture", False)))
+        expected_dur_override = payload.get("expected_duration_s", payload.get("expected_duration_sec", kwargs.get("expected_duration_s", kwargs.get("expected_duration_sec"))))
     else:
         exercise_type = exercise_type or kwargs.get("exercise_type", "auto")
         exercise_name = exercise_name or kwargs.get("exercise_name", kwargs.get("exerciseName", ""))
@@ -5808,6 +5778,8 @@ def analyze(
         is_manual_override = bool(kwargs.get("is_manual_override", is_manual_override))
         gemini_api_key = gemini_api_key or kwargs.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY", "").strip()
         run_vlm = bool(kwargs.get("run_vlm", run_vlm))
+        export_fixture = bool(kwargs.get("export_fixture", False))
+        expected_dur_override = kwargs.get("expected_duration_s", kwargs.get("expected_duration_sec"))
 
     exercise_type = str(exercise_type)
     exercise_name = str(exercise_name) if exercise_name else None
@@ -5833,13 +5805,13 @@ def analyze(
 
     # Verify with ffprobe that exported clip duration matches expected (end_time - start_time) within 0.35s
     expected_dur = None
-    if end_time is not None and end_time > start_time:
-        expected_dur = float(end_time - start_time)
-    elif kwargs.get("expected_duration_sec"):
+    if expected_dur_override is not None and str(expected_dur_override).strip() != "":
         try:
-            expected_dur = float(kwargs.get("expected_duration_sec"))
+            expected_dur = float(expected_dur_override)
         except (ValueError, TypeError):
             expected_dur = None
+    if (expected_dur is None or expected_dur <= 0.1) and end_time is not None and end_time > start_time:
+        expected_dur = float(end_time - start_time)
     probe_dur = None
     try:
         import subprocess as _sp
@@ -5878,6 +5850,11 @@ def analyze(
             duration = duration * speed_factor
         if not frames_rgb:
             raise ValueError("Failed to decode frames from input video.")
+
+        effective_clip_dur = expected_dur if (expected_dur is not None and expected_dur > 0.1) else (probe_dur if (probe_dur is not None and probe_dur > 0.1) else duration)
+        if effective_clip_dur and effective_clip_dur > 0.1 and len(frames_rgb) > 1:
+            timestamps = [round(float(t), 4) for t in np.linspace(0.0, float(effective_clip_dur), len(frames_rgb))]
+            duration = float(effective_clip_dur)
             
         # Guarantee upright orientation: if original video was vertical (90 or 270 deg)
         # and frames are still horizontal (h < w), rotate upright so h > w
@@ -5906,7 +5883,8 @@ def analyze(
             is_manual_override=is_manual_override,
             gemini_api_key=gemini_api_key,
             video_path=temp_path,
-            run_vlm=run_vlm
+            run_vlm=run_vlm,
+            export_fixture=export_fixture
         )
         total_s = round(time.time() - t_analyze_start, 3)
         render_snapshots_s = float(result.pop("_render_snapshots_s", 0.0)) if isinstance(result, dict) else 0.0

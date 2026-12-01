@@ -76,6 +76,7 @@ export interface IntensityMetrics {
   max_rep_vel: number;
   rep_velocities: number[];
   status_text?: string;
+  vbt_confidence?: 'high' | 'low' | string;
 }
 
 export interface AnthropometricRatios {
@@ -645,6 +646,7 @@ export async function analyzeVideoWithModal(
               gemini_api_key: geminiApiKey,
               start_time: startTime,
               end_time: endTime,
+              expected_duration_s: expectedDurationSec,
               expected_duration_sec: expectedDurationSec,
               speed_factor: speedFactor,
               weight_kg: config.weightKg,

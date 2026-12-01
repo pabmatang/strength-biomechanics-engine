@@ -1310,6 +1310,153 @@ def test_scenario3_lateral_3_4_no_hips_no_knees_5_reps_not_frontal():
         assert "grip_ratio" not in item["metrics"]
 
 
+def test_standing_up_outlier_end_of_clip_preserves_5_reps():
+    """
+    5 clean reps followed by a 3x-amplitude standing-up outlier at the end of the clip:
+    5s sliding-window median amplitude must preserve all 5 reps.
+    """
+    fps = 15.0
+    n_frames = int(16.0 * fps)
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    for f in range(n_frames):
+        t = timestamps[f]
+        if t < 12.5:
+            # 5 clean reps of 2.5s each
+            phase = (t % 2.5) / 2.5
+            wr_y = 0.50 - 0.14 * (0.5 - 0.5 * math.cos(2.0 * math.pi * phase))
+            sh_y = 0.42
+        else:
+            # Huge 3x-amplitude racking / dropping dumbbells outlier at end
+            frac = min(1.0, (t - 12.5) / 1.0)
+            sh_y = 0.42
+            wr_y = 0.50 + 0.42 * frac
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.45, "y": sh_y, "score": 0.92},
+            "left_elbow": {"x": 0.47, "y": sh_y + 0.14, "score": 0.92},
+            "left_wrist": {"x": 0.48, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.50, "y": 0.65, "score": 0.92},
+            "left_knee": {"x": 0.50, "y": 0.80, "score": 0.92},
+            "left_ankle": {"x": 0.50, "y": 0.92, "score": 0.92},
+            "left_ear": {"x": 0.45, "y": sh_y - 0.10, "score": 0.90},
+            "right_shoulder": {"x": 0.55, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": 0.57, "y": sh_y + 0.14, "score": 0.25},
+            "right_wrist": {"x": 0.58, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.55, "y": 0.65, "score": 0.25},
+            "right_knee": {"x": 0.55, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.55, "y": 0.92, "score": 0.25},
+            "right_ear": {"x": 0.55, "y": sh_y - 0.10, "score": 0.25},
+            "nose": {"x": 0.47, "y": sh_y - 0.08, "score": 0.90},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        target_muscle="chest",
+        load_type="dumbbell",
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] == 5, f"Expected 5 reps despite terminal outlier, got {res['total_reps']}"
+
+
+def test_expected_duration_23s_no_timestamp_overflow_and_tempo_invariant():
+    """
+    Clip of exact expected_duration_s = 23.0s must never emit timestamps > 23.0s
+    and each rep must obey eccentric_sec + pause_sec + concentric_sec <= 23.0 / total_reps.
+    """
+    n_frames = 345
+    expected_dur = 23.0
+    timestamps = [float(t) for t in np.linspace(0.0, expected_dur, n_frames)]
+    frames_keypoints = []
+    for f in range(n_frames):
+        t = timestamps[f]
+        phase = ((t - 1.0) / 3.2) if t >= 1.0 else 0.0
+        wr_y = 0.50 - 0.14 * (0.5 - 0.5 * math.cos(2.0 * math.pi * phase)) if 1.0 <= t <= 20.2 else 0.50
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.45, "y": 0.42, "score": 0.92},
+            "left_elbow": {"x": 0.47, "y": 0.56, "score": 0.92},
+            "left_wrist": {"x": 0.48, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.50, "y": 0.65, "score": 0.92},
+            "left_knee": {"x": 0.50, "y": 0.80, "score": 0.92},
+            "left_ankle": {"x": 0.50, "y": 0.92, "score": 0.92},
+            "left_ear": {"x": 0.45, "y": 0.32, "score": 0.90},
+            "right_shoulder": {"x": 0.55, "y": 0.42, "score": 0.25},
+            "right_elbow": {"x": 0.57, "y": 0.56, "score": 0.25},
+            "right_wrist": {"x": 0.58, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.55, "y": 0.65, "score": 0.25},
+            "right_knee": {"x": 0.55, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.55, "y": 0.92, "score": 0.25},
+            "right_ear": {"x": 0.55, "y": 0.32, "score": 0.25},
+            "nose": {"x": 0.47, "y": 0.34, "score": 0.90},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        target_muscle="chest",
+        load_type="dumbbell",
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] >= 4
+    max_budget = expected_dur / max(1, res["total_reps"])
+    for rep in res["repetitions_summary"]:
+        assert rep["start_time"] <= expected_dur
+        assert rep["end_time"] <= expected_dur
+        assert rep["eccentric_sec"] + rep["pause_sec"] + rep["concentric_sec"] <= max_budget + 0.05
+
+
+def test_three_quarter_lateral_asymmetry_not_frontal_no_grip_ratio():
+    """
+    Even with all shoulders & elbows visible (>= 0.75), a 3/4 lateral view with
+    forearm asymmetry (0.60x) and narrow shoulder span must NOT be classified frontal
+    and must NOT emit grip_ratio.
+    """
+    fps = 15.0
+    n_frames = int(12.0 * fps)
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    for f in range(n_frames):
+        t = timestamps[f]
+        wr_y = 0.50 - 0.14 * (0.5 - 0.5 * math.cos(2.0 * math.pi * (t / 2.4)))
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.46, "y": 0.42, "score": 0.90},
+            "left_elbow": {"x": 0.46, "y": 0.56, "score": 0.90},
+            "left_wrist": {"x": 0.46, "y": wr_y, "score": 0.90},  # forearm_L ~ 0.06..0.20
+            "right_shoulder": {"x": 0.51, "y": 0.42, "score": 0.85},  # narrow sh_span = 0.05
+            "right_elbow": {"x": 0.51, "y": 0.56, "score": 0.85},
+            "right_wrist": {"x": 0.65, "y": wr_y - 0.08, "score": 0.85},  # asymmetric forearm_R
+            "left_hip": {"x": 0.48, "y": 0.65, "score": 0.85},
+            "left_knee": {"x": 0.48, "y": 0.80, "score": 0.85},
+            "left_ankle": {"x": 0.48, "y": 0.92, "score": 0.85},
+            "right_hip": {"x": 0.52, "y": 0.65, "score": 0.85},
+            "right_knee": {"x": 0.52, "y": 0.80, "score": 0.85},
+            "right_ankle": {"x": 0.52, "y": 0.92, "score": 0.85},
+            "left_ear": {"x": 0.46, "y": 0.32, "score": 0.85},
+            "right_ear": {"x": 0.51, "y": 0.32, "score": 0.85},
+            "nose": {"x": 0.48, "y": 0.34, "score": 0.90},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        target_muscle="chest",
+        load_type="dumbbell",
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["camera_plane"] != "frontal"
+    for item in res.get("alignment_frames", []):
+        assert "grip_ratio" not in item["metrics"]
+
+
 if __name__ == "__main__":
     test_incline_press_2_reps_in_13s()
     test_incline_press_4_reps_elbow_angle_55_to_150()

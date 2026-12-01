@@ -78,4 +78,14 @@ describe('40s Sliding-Window Video Trimmer', () => {
     expect(resolved.end).toBe(23.4);
     expect(resolved.duration).toBe(23.4);
   });
+
+  it('maps seekToRelative strictly inside [activeClip.start, activeClip.end] without active_window desync', () => {
+    const activeClip = createFrozenTrimRange(9.4, 23.0);
+    const seekToRelative = (relSec: number) =>
+      activeClip.start + Math.max(0, Math.min(activeClip.duration, relSec));
+
+    expect(seekToRelative(11.5)).toBeCloseTo(20.9, 2);
+    expect(seekToRelative(-3.0)).toBeCloseTo(9.4, 2);
+    expect(seekToRelative(99.0)).toBeCloseTo(23.0, 2);
+  });
 });
