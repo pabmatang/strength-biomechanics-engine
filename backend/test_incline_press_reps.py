@@ -608,36 +608,36 @@ def test_trimmed_timestamps_within_clip_bounds():
 
 def test_camera_stability_flags_25pct_scale_drift():
     """
-    A progressive 25% increase in apparent skeleton scale (handheld zoom/approach)
-    must flag camera_stability['stable'] == False and scale_drift_pct > 18.0.
+    Moving textured background (> 8% drift across frames_rgb) must flag camera_stability['stable'] == False,
+    whereas static/synthetic keypoints without moving background must remain stable == True.
     """
+    import cv2
     fps = 15.0
     dt = 1.0 / fps
-    n_frames = 150
+    n_frames = 30
     timestamps = [f * dt for f in range(n_frames)]
     frames_keypoints = []
+    frames_rgb = []
+    # Create a textured 120x120 background that pans horizontally by > 15% across frames
+    rng = np.random.default_rng(42)
+    base_bg = rng.integers(30, 220, size=(120, 200, 3), dtype=np.uint8)
+    for k in range(10):
+        cv2.circle(base_bg, (15 + k * 18, 20 + (k % 3) * 35), 4, (255, 255, 255), -1)
     for f in range(n_frames):
-        scale = 1.0 + 0.38 * (f / max(1, n_frames - 1))  # >25% scale growth across working reps
-        sh_x, sh_y = 0.45, 0.40
-        el_y = sh_y + 0.18 * scale
-        hp_x = sh_x + 0.10 * scale
-        hp_y = sh_y + 0.25 * scale
-        ang = 110.0 + 40.0 * math.sin(2.0 * math.pi * f / 35.0)
-        rad = math.radians(ang)
-        wr_x = sh_x + 0.16 * scale * math.sin(rad)
-        wr_y = el_y - 0.16 * scale * math.cos(rad)
+        shift_x = int((f / max(1, n_frames - 1)) * 30)  # 30px / 120px = 25% drift
+        frames_rgb.append(base_bg[:, shift_x : shift_x + 120].copy())
         frames_keypoints.append({
-            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.92},
-            "left_elbow": {"x": sh_x, "y": el_y, "score": 0.92},
-            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.92},
-            "left_hip": {"x": hp_x, "y": hp_y, "score": 0.92},
+            "left_shoulder": {"x": 0.45, "y": 0.40, "score": 0.92},
+            "left_elbow": {"x": 0.45, "y": 0.58, "score": 0.92},
+            "left_wrist": {"x": 0.45, "y": 0.35, "score": 0.92},
+            "left_hip": {"x": 0.50, "y": 0.70, "score": 0.92},
             "left_knee": {"x": 0.52, "y": 0.85, "score": 0.92},
             "left_ankle": {"x": 0.50, "y": 0.95, "score": 0.92},
             "left_ear": {"x": 0.42, "y": 0.32, "score": 0.92},
-            "right_shoulder": {"x": 0.43, "y": sh_y, "score": 0.20},
-            "right_elbow": {"x": 0.43, "y": el_y, "score": 0.20},
-            "right_wrist": {"x": wr_x - 0.02, "y": wr_y, "score": 0.20},
-            "right_hip": {"x": 0.53, "y": hp_y, "score": 0.20},
+            "right_shoulder": {"x": 0.43, "y": 0.40, "score": 0.20},
+            "right_elbow": {"x": 0.43, "y": 0.58, "score": 0.20},
+            "right_wrist": {"x": 0.43, "y": 0.35, "score": 0.20},
+            "right_hip": {"x": 0.48, "y": 0.70, "score": 0.20},
             "right_knee": {"x": 0.50, "y": 0.85, "score": 0.20},
             "right_ankle": {"x": 0.48, "y": 0.95, "score": 0.20},
             "right_ear": {"x": 0.40, "y": 0.32, "score": 0.20},
@@ -650,13 +650,14 @@ def test_camera_stability_flags_25pct_scale_drift():
         exercise_type="incline_press",
         target_muscle="chest",
         load_type="plate_loaded",
-        img_w=720,
-        img_h=1280,
+        img_w=120,
+        img_h=120,
+        frames_rgb=frames_rgb,
         run_vlm=False,
     )
     cs = res.get("camera_stability", {})
-    assert cs.get("stable") is False, f"Expected unstable camera, got {cs}"
-    assert float(cs.get("scale_drift_pct", 0.0)) > 18.0
+    assert cs.get("stable") is False, f"Expected unstable camera on panning background, got {cs}"
+    assert float(cs.get("scale_drift_pct", 0.0)) > 8.0
 
 
 def test_rtdetr_strided_and_vitpose_batched_output_format():
@@ -1147,6 +1148,168 @@ def test_press_inclinado_mancuernas_no_hips_or_knees_5_reps():
         assert "forearm_inward" not in item["metrics"]
 
 
+def test_scenario1_frontal_incline_press_elbow_locked_91deg_6_reps_fatigue():
+    """
+    Scenario 1 (Frontal incline_press): 2D elbow angle locked near ~91 deg while wrists
+    travel up & down 6 full cycles with concentric_s slowing from 1.2s to 2.4s ->
+    total_reps == 6, velocity_loss_pct >= 40%, RIR <= 1.
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    u_seq = [1.0] * 8
+    # 6 reps: eccentric 15 frames (1.0s), concentric slowing from 18 frames (1.2s) to 36 frames (2.4s)
+    for conc_n in [18, 19, 22, 26, 31, 36]:
+        u_seq.extend([1.0 - (k / 15.0) for k in range(1, 16)])
+        u_seq.extend([(k / conc_n) for k in range(1, conc_n + 1)])
+    u_seq.extend([1.0] * 8)
+    timestamps = [f * dt for f in range(len(u_seq))]
+    frames_keypoints = []
+    for u in u_seq:
+        # Both shoulders, elbows, wrists shift rigidly in Y (keeping 2D elbow angle ~91 deg)
+        sh_y = 0.42
+        el_y = 0.56 - 0.16 * u
+        wr_y = el_y - 0.14
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.36, "y": sh_y, "score": 0.95},
+            "right_shoulder": {"x": 0.64, "y": sh_y, "score": 0.95},
+            "left_elbow": {"x": 0.24, "y": el_y, "score": 0.95},
+            "right_elbow": {"x": 0.76, "y": el_y, "score": 0.95},
+            "left_wrist": {"x": 0.24, "y": wr_y, "score": 0.95},
+            "right_wrist": {"x": 0.76, "y": wr_y, "score": 0.95},
+            "left_hip": {"x": 0.42, "y": 0.72, "score": 0.95},
+            "right_hip": {"x": 0.58, "y": 0.72, "score": 0.95},
+            "left_knee": {"x": 0.42, "y": 0.88, "score": 0.95},
+            "right_knee": {"x": 0.58, "y": 0.88, "score": 0.95},
+            "left_ankle": {"x": 0.42, "y": 0.96, "score": 0.95},
+            "right_ankle": {"x": 0.58, "y": 0.96, "score": 0.95},
+            "left_ear": {"x": 0.45, "y": 0.30, "score": 0.95},
+            "right_ear": {"x": 0.55, "y": 0.30, "score": 0.95},
+            "nose": {"x": 0.50, "y": 0.32, "score": 0.95},
+        })
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        target_muscle="chest",
+        load_type="machine",
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] == 6, f"Expected 6 reps, got {res['total_reps']}"
+    assert res["intensity_metrics"]["velocity_loss_pct"] >= 40.0
+    assert res["intensity_metrics"]["exact_rir"] <= 1.0
+
+
+def test_scenario2_oblique_multipower_fixed_tripod_65pct_foreshorten_7deg_elbow():
+    """
+    Scenario 2 (Low oblique multipower on fixed tripod): arm foreshortens 65% in 2D
+    and elbow_angle hits 7 deg -> camera_stability.stable == True, elbow_deg (<28 deg)
+    omitted from alignment_frames, total_reps == 6, velocity_loss_pct >= 0.
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    u_seq = [1.0] * 8
+    for _ in range(6):
+        u_seq.extend([1.0 - (k / 15.0) for k in range(1, 16)])
+        u_seq.extend([(k / 18.0) for k in range(1, 19)])
+    u_seq.extend([1.0] * 8)
+    timestamps = [f * dt for f in range(len(u_seq))]
+    frames_keypoints = []
+    for u in u_seq:
+        sh_x, sh_y = 0.46, 0.40
+        # Arm foreshortens 65% (0.20 down to 0.07) and wrist folds tightly (elbow_angle ~ 7 deg)
+        el_x = sh_x + 0.07 + 0.13 * (1.0 - u)
+        el_y = 0.54 - 0.12 * u
+        wr_x = sh_x + 0.06 + 0.12 * (1.0 - u)
+        wr_y = el_y - 0.16 * u - 0.03 * (1.0 - u)
+        frames_keypoints.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.94},
+            "left_elbow": {"x": el_x, "y": el_y, "score": 0.94},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.94},
+            "left_hip": {"x": 0.52, "y": 0.68, "score": 0.94},
+            "left_knee": {"x": 0.52, "y": 0.86, "score": 0.94},
+            "left_ankle": {"x": 0.52, "y": 0.95, "score": 0.94},
+            "left_ear": {"x": 0.44, "y": 0.30, "score": 0.94},
+            "right_shoulder": {"x": sh_x - 0.03, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": el_x - 0.03, "y": el_y, "score": 0.25},
+            "right_wrist": {"x": wr_x - 0.03, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.50, "y": 0.68, "score": 0.25},
+            "right_knee": {"x": 0.50, "y": 0.86, "score": 0.25},
+            "right_ankle": {"x": 0.50, "y": 0.95, "score": 0.25},
+            "right_ear": {"x": 0.42, "y": 0.30, "score": 0.25},
+            "nose": {"x": 0.45, "y": 0.32, "score": 0.90},
+        })
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        exercise_name="Press Inclinado Multipower",
+        target_muscle="chest",
+        load_type="machine",
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["camera_stability"]["stable"] is True
+    assert res["total_reps"] == 6, f"Expected 6 reps, got {res['total_reps']}"
+    assert res["intensity_metrics"]["velocity_loss_pct"] >= 0.0
+    for item in res.get("alignment_frames", []):
+        if "elbow_deg" in item["metrics"]:
+            assert item["metrics"]["elbow_deg"] >= 28.0
+
+
+def test_scenario3_lateral_3_4_no_hips_no_knees_5_reps_not_frontal():
+    """
+    Scenario 3 (3/4 lateral without hips/knees): hip_vis=0.0, knee_vis=0.0,
+    wrist oscillates 5 cycles -> total_reps == 5 (never 0) and camera_plane != 'frontal'.
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    u_seq = [1.0] * 8
+    for _ in range(5):
+        u_seq.extend([1.0 - (k / 15.0) for k in range(1, 16)])
+        u_seq.extend([(k / 15.0) for k in range(1, 16)])
+    u_seq.extend([1.0] * 8)
+    timestamps = [f * dt for f in range(len(u_seq))]
+    frames_keypoints = []
+    for u in u_seq:
+        sh_x, sh_y = 0.45, 0.38
+        el_x, el_y = 0.48, 0.58 - 0.08 * u
+        wr_x, wr_y = 0.50 + 0.14 * u, 0.56 - 0.26 * u
+        frames_keypoints.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.94},
+            "left_elbow": {"x": el_x, "y": el_y, "score": 0.94},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.94},
+            "left_hip": {"x": 0.50, "y": 0.92, "score": 0.0},
+            "left_knee": {"x": 0.50, "y": 0.98, "score": 0.0},
+            "left_ankle": {"x": 0.50, "y": 0.99, "score": 0.0},
+            "left_ear": {"x": 0.43, "y": 0.28, "score": 0.90},
+            "right_shoulder": {"x": sh_x + 0.02, "y": sh_y, "score": 0.70},
+            "right_elbow": {"x": el_x + 0.02, "y": el_y, "score": 0.70},
+            "right_wrist": {"x": wr_x + 0.02, "y": wr_y, "score": 0.70},
+            "right_hip": {"x": 0.52, "y": 0.92, "score": 0.0},
+            "right_knee": {"x": 0.52, "y": 0.98, "score": 0.0},
+            "right_ankle": {"x": 0.52, "y": 0.99, "score": 0.0},
+            "right_ear": {"x": 0.45, "y": 0.28, "score": 0.70},
+            "nose": {"x": 0.46, "y": 0.30, "score": 0.90},
+        })
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        target_muscle="chest",
+        load_type="dumbbell",
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] == 5, f"Expected 5 reps, got {res['total_reps']}"
+    assert res["camera_plane"] != "frontal"
+    for item in res.get("alignment_frames", []):
+        assert "grip_ratio" not in item["metrics"]
+
+
 if __name__ == "__main__":
     test_incline_press_2_reps_in_13s()
     test_incline_press_4_reps_elbow_angle_55_to_150()
@@ -1162,3 +1325,6 @@ if __name__ == "__main__":
     test_seated_10s_intro_preserves_clip_offset_timestamps_and_ffmpeg_bypass()
     test_hip_thrust_lateral_5_cycles_115_to_174_with_occluded_ankle()
     test_press_inclinado_mancuernas_no_hips_or_knees_5_reps()
+    test_scenario1_frontal_incline_press_elbow_locked_91deg_6_reps_fatigue()
+    test_scenario2_oblique_multipower_fixed_tripod_65pct_foreshorten_7deg_elbow()
+    test_scenario3_lateral_3_4_no_hips_no_knees_5_reps_not_frontal()

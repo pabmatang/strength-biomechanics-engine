@@ -6,6 +6,8 @@ import {
   computeRotatedOutputDimensions,
   computeRelativePlayerClock,
   formatAlignmentMetric,
+  createFrozenTrimRange,
+  resolveEffectivePlayerRange,
 } from '../utils/videoCompressor';
 import { MAX_ANALYSIS_CLIP_SECONDS } from '../components/VideoPoseAnalysisModal';
 
@@ -66,5 +68,14 @@ describe('40s Sliding-Window Video Trimmer', () => {
     expect(formatAlignmentMetric('shoulder_abduction_deg', 58)).toEqual({ label: 'Abducción de hombro', formatted: '58°' });
     expect(formatAlignmentMetric('grip_ratio', 1.15)).toEqual({ label: 'Ancho de agarre', formatted: '1.15x' });
     expect(formatAlignmentMetric('forearm_inward', 0.15)).toEqual({ label: 'Inclinación de antebrazo', formatted: '15%' });
+  });
+
+  it('keeps frozenTrimRange (23.4s) immutable against active_window (7s) or player metadata overrides', () => {
+    const frozen = createFrozenTrimRange(0, 23.4);
+    const bogusActiveWindow = createFrozenTrimRange(5.0, 12.0); // 7s
+    const resolved = resolveEffectivePlayerRange(frozen, bogusActiveWindow);
+    expect(resolved.start).toBe(0);
+    expect(resolved.end).toBe(23.4);
+    expect(resolved.duration).toBe(23.4);
   });
 });

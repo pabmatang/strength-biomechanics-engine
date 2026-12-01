@@ -52,7 +52,7 @@ import {
 import { ResistanceCurveEditor } from './ResistanceCurveEditor';
 import { type MachineResistanceProfile } from '../utils/machinePhysicsEngine';
 import { isSuperUserMode } from '../utils/superuserCurveStore';
-import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric } from '../utils/videoCompressor';
+import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric, createFrozenTrimRange, resolveEffectivePlayerRange, type FrozenTrimRange } from '../utils/videoCompressor';
 import {
   analyzeVideoWithModal,
   requestCoachReviewWithModal,
@@ -1059,6 +1059,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   // Range Trimmer State
   const [trimStart, setTrimStart] = useState<number>(0);
   const [trimEnd, setTrimEnd] = useState<number>(15);
+  const [frozenTrimRange, setFrozenTrimRange] = useState<FrozenTrimRange | null>(null);
+  const frozenTrimRangeRef = useRef<FrozenTrimRange | null>(null);
   const [showTrimmer, setShowTrimmer] = useState<boolean>(false);
   const [hasSuggestedActiveWindow, setHasSuggestedActiveWindow] = useState<boolean>(false);
   const [filmstripFrames, setFilmstripFrames] = useState<string[]>([]);
@@ -1095,7 +1097,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const handleCueClick = (cue: TimelineCue) => {
     setActiveTimelineCue(cue);
     if (videoElementRef.current) {
-      const targetTime = clampPlayerTimeToTrim(trimStart + Math.max(0, cue.timestamp_sec - 1.0), trimStart, trimEnd, true);
+      const r = resolveEffectivePlayerRange(frozenTrimRangeRef.current, createFrozenTrimRange(trimStart, trimEnd));
+      const targetRel = Math.max(0, Math.min(r.duration, cue.timestamp_sec - 1.0));
+      const targetTime = clampPlayerTimeToTrim(r.start + targetRel, r.start, r.end, true);
       safeSeekVideo(targetTime);
       handleSpeedChange(0.5);
       videoElementRef.current.play().then(() => setIsVideoPlaying(true)).catch(() => {});
@@ -1179,8 +1183,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       : (video.duration || MAX_ANALYSIS_CLIP_SECONDS);
     const maxSeek = rawMaxSeek > 0 ? rawMaxSeek : MAX_ANALYSIS_CLIP_SECONDS;
     const safeFloor = Math.max(minSeek, 0.04);
+    const r = resolveEffectivePlayerRange(frozenTrimRangeRef.current, createFrozenTrimRange(trimStart, trimEnd));
     const boundedTarget = analysisData
-      ? clampPlayerTimeToTrim(targetTime, trimStart, trimEnd, true)
+      ? clampPlayerTimeToTrim(targetTime, r.start, r.end, true)
       : targetTime;
     const clamped = Math.max(safeFloor, Math.min(Math.max(safeFloor, maxSeek - 0.02), boundedTarget));
 
@@ -1634,6 +1639,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const handleStartAnalysis = async () => {
     if (!uploadedFileRef.current) return;
     try {
+      const frozen = createFrozenTrimRange(trimStart, trimEnd);
+      setFrozenTrimRange(frozen);
+      frozenTrimRangeRef.current = frozen;
       setCheckInStep(0);
       checkInStepRef.current = 0;
       setBackendReadyWhileCheckIn(false);
@@ -2420,8 +2428,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
   if (!isOpen) return null;
 
-  const { relTime: playerRelTime, trimDuration: playerTrimDuration } = (analysisData && trimEnd > trimStart)
-    ? computeRelativePlayerClock(videoCurrentTime, trimStart, trimEnd)
+  const activePlayerRange = resolveEffectivePlayerRange(
+    frozenTrimRange,
+    createFrozenTrimRange(trimStart, trimEnd)
+  );
+  const { relTime: playerRelTime, trimDuration: playerTrimDuration } = (analysisData && activePlayerRange.duration > 0)
+    ? computeRelativePlayerClock(videoCurrentTime, activePlayerRange.start, activePlayerRange.end)
     : { relTime: Math.max(0, videoCurrentTime), trimDuration: videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS };
   const effectiveTotalDuration = playerTrimDuration;
   const scrubberProgress = effectiveTotalDuration > 0

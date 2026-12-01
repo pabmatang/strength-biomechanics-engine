@@ -923,6 +923,30 @@ export async function prepareVideoForAnalysis(
   return compressedBlob || file;
 }
 
+export interface FrozenTrimRange {
+  readonly start: number;
+  readonly end: number;
+  readonly duration: number;
+}
+
+export function createFrozenTrimRange(start: number, end: number): FrozenTrimRange {
+  const s = Math.max(0, Number(start) || 0);
+  const e = Math.max(s + 0.1, Number(end) || s + 0.1);
+  return Object.freeze({
+    start: Number(s.toFixed(2)),
+    end: Number(e.toFixed(2)),
+    duration: Number(Math.max(0.1, e - s).toFixed(2)),
+  });
+}
+
+export function resolveEffectivePlayerRange(
+  frozenRange: FrozenTrimRange | null | undefined,
+  fallbackRange: FrozenTrimRange
+): FrozenTrimRange {
+  // Never allow backend active_window or metadata updates to overwrite the user's frozenTrimRange
+  return frozenRange || fallbackRange;
+}
+
 /**
  * Pure helper to clamp player seek/playback strictly inside [trimStart, trimEnd].
  */
