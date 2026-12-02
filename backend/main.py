@@ -2757,40 +2757,61 @@ def process_kinematics(
     if vlm_result and vlm_result.get("camera_plane"):
         camera_plane = str(vlm_result["camera_plane"]).strip().lower()
 
-    # Strict frontal plane classifier: requires BOTH shoulders & BOTH elbows visible (min_vis >= 0.65)
-    # AND abs(shoulder_L.x - shoulder_R.x) >= 0.22 * bbox_width so 3/4 oblique views never trigger frontal rules.
+    # Strict frontal plane classifier: rejects 3/4 lateral views where wrists are on same side
+    # of mid_shoulder_x, asymmetric, or shoulders are tilted.
     try:
+        _sh_l_x = np.asarray(all_smoothed["left_shoulder"]["x"], dtype=np.float64)
+        _sh_r_x = np.asarray(all_smoothed["right_shoulder"]["x"], dtype=np.float64)
+        _sh_l_y = np.asarray(all_smoothed["left_shoulder"]["y"], dtype=np.float64)
+        _sh_r_y = np.asarray(all_smoothed["right_shoulder"]["y"], dtype=np.float64)
+        _wr_l_x = np.asarray(all_smoothed["left_wrist"]["x"], dtype=np.float64)
+        _wr_r_x = np.asarray(all_smoothed["right_wrist"]["x"], dtype=np.float64)
+
         _sh_l_v = np.asarray(all_smoothed["left_shoulder"]["score"], dtype=np.float64)
         _sh_r_v = np.asarray(all_smoothed["right_shoulder"]["score"], dtype=np.float64)
         _el_l_v = np.asarray(all_smoothed["left_elbow"]["score"], dtype=np.float64)
         _el_r_v = np.asarray(all_smoothed["right_elbow"]["score"], dtype=np.float64)
-        _bilat_vis = float(np.median(np.minimum(np.minimum(_sh_l_v, _sh_r_v), np.minimum(_el_l_v, _el_r_v))))
-        _sh_span_x = np.abs(
-            np.asarray(all_smoothed["left_shoulder"]["x"], dtype=np.float64) -
-            np.asarray(all_smoothed["right_shoulder"]["x"], dtype=np.float64)
-        )
+        _wr_l_v = np.asarray(all_smoothed["left_wrist"]["score"], dtype=np.float64)
+        _wr_r_v = np.asarray(all_smoothed["right_wrist"]["score"], dtype=np.float64)
+        _bilat_vis = float(np.median(np.minimum(
+            np.minimum(np.minimum(_sh_l_v, _sh_r_v), np.minimum(_el_l_v, _el_r_v)),
+            np.minimum(_wr_l_v, _wr_r_v),
+        )))
+
+        _sh_span_x = np.abs(_sh_l_x - _sh_r_x)
+        _sh_tilt_y = np.abs(_sh_l_y - _sh_r_y)
+        _mid_sh_x = 0.5 * (_sh_l_x + _sh_r_x)
+        _d_wl = _wr_l_x - _mid_sh_x
+        _d_wr = _wr_r_x - _mid_sh_x
+        _opp_sides_ratio = float(np.mean((_d_wl * _d_wr) < 0.0))
+        _wr_sym_ratio = float(np.median(np.abs(_d_wl) / np.maximum(1e-4, np.abs(_d_wr))))
+
         _fore_l = np.hypot(
-            np.asarray(all_smoothed["left_elbow"]["x"], dtype=np.float64) - np.asarray(all_smoothed["left_wrist"]["x"], dtype=np.float64),
+            np.asarray(all_smoothed["left_elbow"]["x"], dtype=np.float64) - _wr_l_x,
             np.asarray(all_smoothed["left_elbow"]["y"], dtype=np.float64) - np.asarray(all_smoothed["left_wrist"]["y"], dtype=np.float64),
         )
         _fore_r = np.hypot(
-            np.asarray(all_smoothed["right_elbow"]["x"], dtype=np.float64) - np.asarray(all_smoothed["right_wrist"]["x"], dtype=np.float64),
+            np.asarray(all_smoothed["right_elbow"]["x"], dtype=np.float64) - _wr_r_x,
             np.asarray(all_smoothed["right_elbow"]["y"], dtype=np.float64) - np.asarray(all_smoothed["right_wrist"]["y"], dtype=np.float64),
         )
-        _hum_l = np.hypot(
-            np.asarray(all_smoothed["left_shoulder"]["x"], dtype=np.float64) - np.asarray(all_smoothed["left_elbow"]["x"], dtype=np.float64),
-            np.asarray(all_smoothed["left_shoulder"]["y"], dtype=np.float64) - np.asarray(all_smoothed["left_elbow"]["y"], dtype=np.float64),
-        )
-        _hum_r = np.hypot(
-            np.asarray(all_smoothed["right_shoulder"]["x"], dtype=np.float64) - np.asarray(all_smoothed["right_elbow"]["x"], dtype=np.float64),
-            np.asarray(all_smoothed["right_shoulder"]["y"], dtype=np.float64) - np.asarray(all_smoothed["right_elbow"]["y"], dtype=np.float64),
-        )
+        _hum_l = np.hypot(_sh_l_x - np.asarray(all_smoothed["left_elbow"]["x"], dtype=np.float64), _sh_l_y - np.asarray(all_smoothed["left_elbow"]["y"], dtype=np.float64))
+        _hum_r = np.hypot(_sh_r_x - np.asarray(all_smoothed["right_elbow"]["x"], dtype=np.float64), _sh_r_y - np.asarray(all_smoothed["right_elbow"]["y"], dtype=np.float64))
         _med_fore_l = float(np.median(_fore_l))
         _med_fore_r = float(np.median(_fore_r))
         _fore_ratio = (_med_fore_l / max(1e-4, _med_fore_r)) if _med_fore_r > 1e-4 else 0.0
         _median_arm_len = max(1e-4, float(np.median(0.5 * ((_hum_l + _fore_l) + (_hum_r + _fore_r)))))
         _med_sh_span = float(np.median(_sh_span_x))
-        if _bilat_vis >= 0.70 and (0.72 <= _fore_ratio <= 1.38) and _med_sh_span >= 0.45 * _median_arm_len:
+        _med_sh_tilt = float(np.median(_sh_tilt_y))
+
+        _is_strict_frontal = (
+            _bilat_vis >= 0.75
+            and (0.72 <= _fore_ratio <= 1.38)
+            and (_med_sh_span >= 0.45 * _median_arm_len)
+            and (_opp_sides_ratio >= 0.70)
+            and (0.75 <= _wr_sym_ratio <= 1.33)
+            and (_med_sh_tilt < 0.25 * max(1e-4, _med_sh_span))
+        )
+        if _is_strict_frontal:
             camera_plane = "frontal"
         elif camera_plane == "frontal":
             camera_plane = "lateral_right"
@@ -3341,6 +3362,8 @@ def process_kinematics(
         "signal_ptp_raw": 0.0,
         "raw_peaks_count": 0,
         "raw_valleys_count": 0,
+        "peak_times_s": [],
+        "valley_times_s": [],
         "valid_reps_count": 0,
         "rejected_rep_reasons": [],
     }
@@ -3422,7 +3445,7 @@ def process_kinematics(
                 pca_smooth = best_fb_sig
                 pca_p95_p5 = best_fb_scale
                 rep_debug_stats["signal_source"] = best_fb_src
-                for k_dbg in ("signal_ptp_raw", "raw_peaks_count", "raw_valleys_count", "rejected_rep_reasons"):
+                for k_dbg in ("signal_ptp_raw", "raw_peaks_count", "raw_valleys_count", "peak_times_s", "valley_times_s", "rejected_rep_reasons"):
                     if k_dbg in best_fb_dbg:
                         rep_debug_stats[k_dbg] = best_fb_dbg[k_dbg]
 
@@ -3722,7 +3745,8 @@ def process_kinematics(
     for i, p in enumerate(valid_peaks):
         rep_idx = i + 1
 
-        if (is_pattern_b or (is_pattern_c and not is_hip_thrust)) and i < len(push_rep_windows):
+        is_from_rep_counter = bool((is_pattern_b or (is_pattern_c and not is_hip_thrust)) and i < len(push_rep_windows))
+        if is_from_rep_counter:
             start_frame, bottom_frame, end_frame = push_rep_windows[i]
         else:
             # Start of rep (strictly bounded inside [valid_start_idx .. p] so IDLE floor/setup never leaks into tempo)
@@ -3752,6 +3776,7 @@ def process_kinematics(
 
         # Reject reps spanning a camera scene cut
         if any(is_scene_cut[f] for f in range(start_frame, min(end_frame + 1, n_frames))):
+            rep_debug_stats["rejected_rep_reasons"].append(f"scene_cut_rep_{rep_idx}")
             continue
 
         t0_clip = float(timestamps[0]) if timestamps else 0.0
@@ -3784,9 +3809,10 @@ def process_kinematics(
                 concentric_time_s = round(max(0.20, t_end - t_inflect), 2)
                 delta_angle_conc = abs(clean_primary[end_frame] - clean_primary[bottom_frame])
 
-        # Reject micro-reps, twitches, or incomplete hesitations (skip 2D elbow rom_deg < 16 check when PCA-1 end-effector travel is valid)
-        has_valid_pca_rep = bool(pca_smooth is not None and end_frame < len(pca_smooth) and bottom_frame < len(pca_smooth) and abs(pca_smooth[end_frame] - pca_smooth[bottom_frame]) >= 0.025)
-        if (not has_valid_pca_rep and rom_deg < 16.0) or (t_end - t_start) < 0.75 or (is_pattern_b and concentric_time_s < 0.20):
+        # Reject micro-reps, twitches, or incomplete hesitations (trust rep_counter when is_from_rep_counter)
+        has_valid_pca_rep = bool(is_from_rep_counter or (pca_smooth is not None and end_frame < len(pca_smooth) and bottom_frame < len(pca_smooth) and abs(pca_smooth[end_frame] - pca_smooth[bottom_frame]) >= 0.025))
+        if (not has_valid_pca_rep and rom_deg < 16.0) or (t_end - t_start) < 0.70 or (is_pattern_b and concentric_time_s < 0.20):
+            rep_debug_stats["rejected_rep_reasons"].append(f"sec7_filter_rep_{rep_idx}(dur={round(t_end-t_start,2)},rom={round(rom_deg,1)})")
             continue
 
         # Pause duration: time stationary (velocity < 15 deg/s) around inflection
@@ -4113,6 +4139,7 @@ def process_kinematics(
             "valley_idx": bottom_frame if is_pattern_b else start_frame,
             "peak_idx": end_frame if is_pattern_b else bottom_frame,
             "pca_rom": pca_rom_val if pca_rom_val is not None else round(float(rom_deg), 2),
+            "from_rep_counter": is_from_rep_counter,
             "duration_sec": round(float(t_end - t_start), 2),
             "eccentric_sec": eccentric_time_s,
             "pause_sec": pause_time_s,
@@ -4174,8 +4201,9 @@ def process_kinematics(
             # En series muy cortas (1-2), permitir >= 60% si la concéntrica duró >= 0.20s
             # En press inclinado y empujes, aceptar siempre cualquier ciclo completo que supere 35° de amplitud angular
             min_rom_ratio = 0.65 if n_reps_total >= 3 else 0.60
-            has_pca_rom = bool(rep.get("pca_rom", 0.0) >= 0.025 and pca_smooth is not None)
+            has_pca_rom = bool(rep.get("from_rep_counter") or (rep.get("pca_rom", 0.0) >= 0.025 and pca_smooth is not None))
             if (not has_pca_rom and rep["rom_deg"] < min_rom_ratio * med_rom_val and rep["rom_deg"] < 35.0) or rep["concentric_sec"] < 0.20:
+                rep_debug_stats["rejected_rep_reasons"].append(f"sec75_rom_rep_{rep.get('rep_number')}")
                 continue
             # Prune terminal racking/suelta artifact ONLY if amplitude < 75% of median ROM
             if idx == n_reps_total - 1 and n_reps_total > 1:
@@ -4424,7 +4452,7 @@ def process_kinematics(
             el_span = abs(float(e_l["x"][f_stretch]) - float(e_r["x"][f_stretch]))
             grip_ratio_val = round(wr_span / sh_span, 3)
             forearm_inward_val = round((el_span - wr_span) / sh_span, 3)
-            if grip_ratio_val < 1.10 or forearm_inward_val > 0.12:
+            if grip_ratio_val < 1.10 or (grip_ratio_val < 1.20 and forearm_inward_val > 0.12):
                 is_narrow_grip = True
 
     def _build_alignment_frame(frame_id: str, title: str, phase_label: str, f_idx: int, raw_snap_b64: Optional[str], j_map: Dict[str, List[float]], is_stretch_phase: bool) -> Dict[str, Any]:

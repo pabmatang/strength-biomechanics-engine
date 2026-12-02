@@ -1,9 +1,9 @@
 """
 Clean, perspective-invariant repetition counter for MIA Biomechanics Engine.
 Uses 1D PCA-1 end-effector trajectory computed on `person_present` frames,
-Savitzky-Golay (~0.35s) smoothing, robust [p5, p95] normalization to [0, 1],
-and `find_peaks(prominence=0.22, distance=0.65*fps)` with automatic scalar
-fallback (`-wrist_y`, `-hip_y`, or joint angle) so valid sets never collapse to 0-1 reps.
+light Savitzky-Golay (~0.30s) smoothing, robust [p5, p95] normalization to [0, 1],
+`find_peaks(prominence=0.18, distance=0.65*fps)`, and strict alternating
+Peak <-> Valley collapsing so consecutive reps never merge or silently drop.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -77,7 +77,7 @@ def smooth_1d_savgol(
     valid_end: int,
     person_present_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """Interpolate non-present gaps cleanly and apply ~0.35s Savitzky-Golay smoothing."""
+    """Interpolate non-present gaps cleanly and apply light ~0.30s Savitzky-Golay smoothing."""
     n = len(raw_1d)
     arr = np.asarray(raw_1d, dtype=np.float64)
     if n < 5:
@@ -90,7 +90,7 @@ def smooth_1d_savgol(
         if len(active_idxs) >= 5:
             arr = np.interp(np.arange(n), active_idxs, arr[active_idxs])
 
-    sg_win = max(5, int(round(0.35 * effective_fps)))
+    sg_win = max(5, int(round(0.30 * effective_fps)))
     if sg_win % 2 == 0:
         sg_win += 1
     sg_win = min(sg_win, n if n % 2 == 1 else n - 1)
@@ -112,7 +112,7 @@ def compute_pca1_signal(
     """
     Project 2D end-effector trajectory onto dominant PCA-1 axis computed exclusively
     on `person_present` frames (interpolating short gaps <= 0.6s) and smooth with
-    Savitzky-Golay (~0.35s, polyorder=2).
+    light Savitzky-Golay (~0.30s, polyorder=2).
     """
     n = len(eff_x)
     if (valid_end - valid_start + 1) < 7 or n < 7:
@@ -163,6 +163,37 @@ def compute_pca1_signal(
     return smooth_1d_savgol(proj_raw, effective_fps, valid_start, valid_end, person_present_mask=None)
 
 
+def _collapse_alternating_extrema(
+    pk_list: List[int],
+    vl_list: List[int],
+    signal: np.ndarray,
+) -> List[Tuple[int, str, float]]:
+    """
+    Merge peaks and valleys chronologically and collapse consecutive extrema
+    of the same kind (keeping highest peak, lowest valley) to guarantee strict
+    V-P-V-P... or P-V-P-V... alternation.
+    """
+    raw: List[Tuple[int, str, float]] = []
+    for p in pk_list:
+        raw.append((p, "peak", float(signal[p])))
+    for v in vl_list:
+        raw.append((v, "valley", float(signal[v])))
+    raw.sort(key=lambda item: item[0])
+
+    collapsed: List[Tuple[int, str, float]] = []
+    for idx, kind, val in raw:
+        if not collapsed:
+            collapsed.append((idx, kind, val))
+            continue
+        prev_idx, prev_kind, prev_val = collapsed[-1]
+        if prev_kind == kind:
+            if (kind == "peak" and val > prev_val) or (kind == "valley" and val < prev_val):
+                collapsed[-1] = (idx, kind, val)
+        else:
+            collapsed.append((idx, kind, val))
+    return collapsed
+
+
 def count_reps_sliding_window(
     pca_smooth: Optional[np.ndarray],
     timestamps: List[float],
@@ -176,10 +207,14 @@ def count_reps_sliding_window(
     """
     Detect complete repetition cycles (start_frame, valley_frame, peak_frame)
     on smoothed 1D signal normalized to [0, 1] via (p5, p95) on active frames.
-    Uses find_peaks(prominence=0.22, distance=0.65*fps) and supports starting
-    from either lockout (peak->valley->peak) or bottom (valley->peak).
+    Uses find_peaks(prominence=0.18, distance=0.65*fps) + strict alternating
+    V-P-V-P extrema collapsing.
     """
+    t0 = float(timestamps[0]) if timestamps else 0.0
     if pca_smooth is None or (valid_end - valid_start + 1) < 7:
+        if debug_out is not None:
+            debug_out["peak_times_s"] = []
+            debug_out["valley_times_s"] = []
         return [], 0.0
 
     n = len(pca_smooth)
@@ -192,6 +227,9 @@ def count_reps_sliding_window(
 
     active_idxs = np.where(active_mask)[0]
     if len(active_idxs) < 7:
+        if debug_out is not None:
+            debug_out["peak_times_s"] = []
+            debug_out["valley_times_s"] = []
         return [], 0.0
 
     p5 = float(np.percentile(pca_smooth[active_idxs], 5))
@@ -213,13 +251,15 @@ def count_reps_sliding_window(
             debug_out["signal_ptp_raw"] = round(raw_span, 4)
             debug_out["raw_peaks_count"] = 0
             debug_out["raw_valleys_count"] = 0
+            debug_out["peak_times_s"] = []
+            debug_out["valley_times_s"] = []
             debug_out["rejected_rep_reasons"] = [f"signal_ptp_too_small: {norm_scale:.4f}"]
         return [], norm_scale
 
     pca_seg = pca_smooth[valid_start : valid_end + 1]
     norm_seg = np.clip((pca_seg - p5) / max(1e-6, norm_scale), 0.0, 1.5)
 
-    prom = 0.22
+    prom = 0.18
     min_dist = max(3, int(round(0.65 * effective_fps)))
     pad_w = min(4, len(norm_seg) - 1)
     norm_pad = np.pad(norm_seg, pad_width=pad_w, mode="reflect") if pad_w >= 1 else norm_seg
@@ -230,72 +270,71 @@ def count_reps_sliding_window(
     vl_list = sorted(set(valid_start + max(0, min(len(norm_seg) - 1, int(x) - pad_w)) for x in vl_pad))
 
     if len(pk_list) >= 1 and not any(v < pk_list[0] for v in vl_list):
-        # Only add boundary v0 if signal actually starts low (bottom start);
-        # if signal starts high (lockout -> descent -> vl_list[0]), pk_list[0] is the start lockout.
         start_val = float(pca_smooth[valid_start])
         pk0_val = float(pca_smooth[pk_list[0]])
-        if pk0_val - start_val >= 0.35 * norm_scale:
+        if pk0_val - start_val >= 0.25 * norm_scale:
             v0 = valid_start + int(np.argmin(pca_smooth[valid_start : pk_list[0] + 1]))
-            if float(pk0_val - pca_smooth[v0]) >= 0.22 * norm_scale:
+            if float(pk0_val - pca_smooth[v0]) >= 0.18 * norm_scale:
                 vl_list = [v0] + vl_list
 
     if len(vl_list) >= 1 and not any(p > vl_list[-1] for p in pk_list):
         search_sl = slice(vl_list[-1], valid_end + 1)
         pe = vl_list[-1] + int(np.argmax(pca_smooth[search_sl]))
-        if float(pca_smooth[pe] - pca_smooth[vl_list[-1]]) >= 0.22 * norm_scale:
+        if float(pca_smooth[pe] - pca_smooth[vl_list[-1]]) >= 0.18 * norm_scale:
             pk_list.append(pe)
+
+    extrema = _collapse_alternating_extrema(pk_list, vl_list, pca_smooth)
+    collapsed_pks = [idx for idx, kind, _ in extrema if kind == "peak"]
+    collapsed_vls = [idx for idx, kind, _ in extrema if kind == "valley"]
 
     reject_counts: Dict[str, int] = {}
     cand_windows: List[Tuple[int, int, int, float]] = []
-    prev_pk = valid_start
-    for idx_v, vf in enumerate(vl_list):
-        c_pks = [p for p in pk_list if p > vf and (timestamps[p] - timestamps[vf]) >= 0.30]
-        if not c_pks:
-            reject_counts["no_following_peak"] = reject_counts.get("no_following_peak", 0) + 1
-            continue
-        pf = c_pks[0]
-        amp_rep = float(pca_smooth[pf] - pca_smooth[vf])
-        conc_dur = float(timestamps[pf] - timestamps[vf])
-        if amp_rep < 0.22 * norm_scale:
-            reject_counts["amp_low"] = reject_counts.get("amp_low", 0) + 1
-            continue
-        if conc_dur < 0.30 or conc_dur > 5.5:
-            reject_counts["dur_out_of_range"] = reject_counts.get("dur_out_of_range", 0) + 1
-            continue
+    for k in range(len(extrema) - 1):
+        idx_a, kind_a, _ = extrema[k]
+        idx_b, kind_b, _ = extrema[k + 1]
+        if kind_a == "valley" and kind_b == "peak":
+            vf, pf = idx_a, idx_b
+            amp_rep = float(pca_smooth[pf] - pca_smooth[vf])
+            conc_dur = float(timestamps[pf] - timestamps[vf])
+            if amp_rep < 0.18 * norm_scale:
+                reject_counts["amp_low"] = reject_counts.get("amp_low", 0) + 1
+                continue
+            if conc_dur < 0.25 or conc_dur > 6.5:
+                reject_counts["dur_out_of_range"] = reject_counts.get("dur_out_of_range", 0) + 1
+                continue
 
-        if idx_v == 0:
-            pre_max = float(np.max(pca_smooth[valid_start : vf + 1]))
-            if pre_max - float(pca_smooth[vf]) >= 0.22 * norm_scale:
-                sf = valid_start
-                for f_sc in range(valid_start, vf):
-                    if pre_max - float(pca_smooth[f_sc]) >= 0.10 * (pre_max - float(pca_smooth[vf])):
-                        sf = max(valid_start, f_sc - 1)
-                        break
+            if k >= 1 and extrema[k - 1][1] == "peak":
+                sf = extrema[k - 1][0]
             else:
-                sf = vf
-        else:
-            sf = max(prev_pk, valid_start)
-
-        ecc_dur = float(timestamps[vf] - timestamps[sf])
-        if ecc_dur > 5.5:
-            sf = max(sf, vf - int(round(4.0 * effective_fps)))
-
-        cand_windows.append((sf, vf, pf, amp_rep))
-        prev_pk = pf
+                sf = valid_start
+                pre_max = float(np.max(pca_smooth[valid_start : vf + 1]))
+                if pre_max - float(pca_smooth[vf]) >= 0.18 * norm_scale:
+                    for f_sc in range(valid_start, vf):
+                        if pre_max - float(pca_smooth[f_sc]) >= 0.10 * (pre_max - float(pca_smooth[vf])):
+                            sf = max(valid_start, f_sc - 1)
+                            break
+                else:
+                    sf = vf
+            ecc_dur = float(timestamps[vf] - timestamps[sf])
+            if ecc_dur > 6.5:
+                sf = max(sf, vf - int(round(4.0 * effective_fps)))
+            cand_windows.append((sf, vf, pf, amp_rep))
 
     rep_windows: List[Tuple[int, int, int]] = []
     if cand_windows:
         median_rep_rom = float(np.median([w[3] for w in cand_windows]))
         for (sf, vf, pf, amp) in cand_windows:
-            if amp >= 0.35 * median_rep_rom:
+            if amp >= 0.30 * median_rep_rom:
                 rep_windows.append((sf, vf, pf))
             else:
-                reject_counts["below_35pct_median"] = reject_counts.get("below_35pct_median", 0) + 1
+                reject_counts["below_30pct_median"] = reject_counts.get("below_30pct_median", 0) + 1
 
     if debug_out is not None:
         debug_out["signal_ptp_raw"] = round(raw_span, 4)
-        debug_out["raw_peaks_count"] = len(pk_list)
-        debug_out["raw_valleys_count"] = len(vl_list)
+        debug_out["raw_peaks_count"] = len(collapsed_pks)
+        debug_out["raw_valleys_count"] = len(collapsed_vls)
+        debug_out["peak_times_s"] = [round(float(timestamps[p] - t0), 1) for p in collapsed_pks]
+        debug_out["valley_times_s"] = [round(float(timestamps[v] - t0), 1) for v in collapsed_vls]
         debug_out["rejected_rep_reasons"] = [f"{k}: {v}" for k, v in reject_counts.items()]
 
     return rep_windows, norm_scale

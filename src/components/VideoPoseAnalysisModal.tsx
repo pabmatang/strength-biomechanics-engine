@@ -1232,6 +1232,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       setShowConfigBottomSheet(false);
       setBackendDiagnosis(null);
       setAnalysisData(null);
+      setActiveTimelineCue(null);
       setCurrentFrame(null);
       setRepCount(0);
       setPipelineState('idle');
@@ -1495,6 +1496,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     setShowTrimmer(false);
     setShowExercisePickerInOverlay(false);
     setAnalysisData(null);
+    setActiveTimelineCue(null);
     setCurrentFrame(null);
     const hasDef = Boolean(defaultExerciseId && defaultExerciseId !== 'auto');
     isManualOverrideRef.current = hasDef;
@@ -1652,6 +1654,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       frozenTrimRangeRef.current = frozen;
       setCheckInStep(0);
       checkInStepRef.current = 0;
+      setActiveTimelineCue(null);
       setBackendReadyWhileCheckIn(false);
       pendingAnalysisResultRef.current = null;
       setPipelineProgress(5);

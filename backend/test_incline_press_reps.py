@@ -1674,6 +1674,112 @@ def test_single_rep_with_person_present_returns_partial_quality_with_snapshots()
     assert res["radiography"] is not None
 
 
+def test_repdebug_345_frames_1495fps_ptp_016_5_peaks_6_valleys_returns_5_reps():
+    """
+    Bloque 4.1: Exact [MIA RepDebug] reproduction: 345 frames at 14.95 fps,
+    signal_ptp_raw ~ 0.16, 5 peaks and 6 valleys (valley start + extra valley) ->
+    must return valid_reps_count == 5 and expose peak_times_s/valley_times_s in rep_debug.
+    """
+    fps = 14.95
+    n_frames = 345
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    boxes = []
+    # Start at bottom valley (t=0.8s..21.8s -> 5 peaks, 6 valleys, ptp ~ 0.16)
+    for f in range(n_frames):
+        t = timestamps[f]
+        if 0.8 <= t <= 21.8:
+            ph = ((t - 0.8) % 4.2) / 4.2
+            u = 0.5 - 0.5 * math.cos(2.0 * math.pi * ph)
+        else:
+            u = 0.0
+        wr_y = 0.54 - 0.16 * u
+        boxes.append({"cx": 0.48, "cy": 0.55, "bw": 0.32, "bh": 0.50, "conf": 0.90})
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.45, "y": 0.42, "score": 0.92},
+            "left_elbow": {"x": 0.47, "y": 0.56, "score": 0.92},
+            "left_wrist": {"x": 0.48, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.50, "y": 0.65, "score": 0.85},
+            "left_knee": {"x": 0.50, "y": 0.80, "score": 0.80},
+            "left_ankle": {"x": 0.50, "y": 0.92, "score": 0.80},
+            "left_ear": {"x": 0.45, "y": 0.32, "score": 0.85},
+            "right_shoulder": {"x": 0.55, "y": 0.42, "score": 0.25},
+            "right_elbow": {"x": 0.57, "y": 0.56, "score": 0.25},
+            "right_wrist": {"x": 0.58, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.55, "y": 0.65, "score": 0.25},
+            "right_knee": {"x": 0.55, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.55, "y": 0.92, "score": 0.25},
+            "right_ear": {"x": 0.55, "y": 0.32, "score": 0.25},
+            "nose": {"x": 0.47, "y": 0.34, "score": 0.85},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    dbg = res["rep_debug"]
+    assert dbg["valid_reps_count"] == 5, f"Expected 5 reps, got {dbg}"
+    assert res["total_reps"] == 5
+    assert isinstance(dbg["peak_times_s"], list) and len(dbg["peak_times_s"]) >= 5
+    assert isinstance(dbg["valley_times_s"], list) and len(dbg["valley_times_s"]) >= 5
+
+
+def test_3_4_lateral_incline_press_tilted_shoulders_asym_wrists_not_frontal():
+    """
+    Bloque 4.2: 3/4 lateral multipower incline press with tilted shoulders in Y and
+    wrists asymmetric around mid_shoulder_x -> camera_plane != 'frontal',
+    moment_arms_2d_valid == True, no narrow-grip alert or grip_ratio.
+    """
+    fps = 15.0
+    n_frames = int(12.0 * fps)
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    boxes = []
+    for f in range(n_frames):
+        t = timestamps[f]
+        u = 0.5 + 0.5 * math.cos(2.0 * math.pi * (t / 3.0))
+        wr_y = 0.50 - 0.16 * u
+        boxes.append({"cx": 0.48, "cy": 0.55, "bw": 0.34, "bh": 0.52, "conf": 0.88})
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.42, "y": 0.40, "score": 0.90},
+            "right_shoulder": {"x": 0.54, "y": 0.45, "score": 0.85},  # tilted in Y (0.05 > 0.25*0.12=0.03)
+            "left_elbow": {"x": 0.40, "y": 0.54, "score": 0.88},
+            "right_elbow": {"x": 0.58, "y": 0.56, "score": 0.85},
+            "left_wrist": {"x": 0.49, "y": wr_y, "score": 0.88},  # both wrists shifted right of mid_x=0.48
+            "right_wrist": {"x": 0.62, "y": wr_y - 0.02, "score": 0.85},
+            "left_hip": {"x": 0.50, "y": 0.65, "score": 0.85},
+            "right_hip": {"x": 0.55, "y": 0.66, "score": 0.80},
+            "left_knee": {"x": 0.52, "y": 0.80, "score": 0.80},
+            "right_knee": {"x": 0.56, "y": 0.80, "score": 0.80},
+            "left_ankle": {"x": 0.52, "y": 0.92, "score": 0.80},
+            "right_ankle": {"x": 0.56, "y": 0.92, "score": 0.80},
+            "left_ear": {"x": 0.43, "y": 0.32, "score": 0.85},
+            "right_ear": {"x": 0.50, "y": 0.33, "score": 0.80},
+            "nose": {"x": 0.46, "y": 0.34, "score": 0.88},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["camera_plane"] != "frontal"
+    assert res["moment_arms_2d_valid"] is True
+    for af in res["alignment_frames"]:
+        assert "grip_ratio" not in af["metrics"]
+        assert "forearm_inward" not in af["metrics"]
+        assert af["status"] != "caution" or "Agarre estrecho" not in af.get("clinical_note", "")
+
+
 def test_standing_up_outlier_end_of_clip_preserves_5_reps():
     """
     5 clean reps followed by a 3x-amplitude standing-up outlier at the end of the clip:
@@ -2183,6 +2289,112 @@ def test_single_rep_with_person_present_returns_partial_quality_with_snapshots()
     assert res["analysis_quality"] == "partial"
     assert len(res["alignment_frames"]) == 2
     assert res["radiography"] is not None
+
+
+def test_repdebug_345_frames_1495fps_ptp_016_5_peaks_6_valleys_returns_5_reps():
+    """
+    Bloque 4.1: Exact [MIA RepDebug] reproduction: 345 frames at 14.95 fps,
+    signal_ptp_raw ~ 0.16, 5 peaks and 6 valleys (valley start + extra valley) ->
+    must return valid_reps_count == 5 and expose peak_times_s/valley_times_s in rep_debug.
+    """
+    fps = 14.95
+    n_frames = 345
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    boxes = []
+    # Start at bottom valley (t=0.8s..21.8s -> 5 peaks, 6 valleys, ptp ~ 0.16)
+    for f in range(n_frames):
+        t = timestamps[f]
+        if 0.8 <= t <= 21.8:
+            ph = ((t - 0.8) % 4.2) / 4.2
+            u = 0.5 - 0.5 * math.cos(2.0 * math.pi * ph)
+        else:
+            u = 0.0
+        wr_y = 0.54 - 0.16 * u
+        boxes.append({"cx": 0.48, "cy": 0.55, "bw": 0.32, "bh": 0.50, "conf": 0.90})
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.45, "y": 0.42, "score": 0.92},
+            "left_elbow": {"x": 0.47, "y": 0.56, "score": 0.92},
+            "left_wrist": {"x": 0.48, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.50, "y": 0.65, "score": 0.85},
+            "left_knee": {"x": 0.50, "y": 0.80, "score": 0.80},
+            "left_ankle": {"x": 0.50, "y": 0.92, "score": 0.80},
+            "left_ear": {"x": 0.45, "y": 0.32, "score": 0.85},
+            "right_shoulder": {"x": 0.55, "y": 0.42, "score": 0.25},
+            "right_elbow": {"x": 0.57, "y": 0.56, "score": 0.25},
+            "right_wrist": {"x": 0.58, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.55, "y": 0.65, "score": 0.25},
+            "right_knee": {"x": 0.55, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.55, "y": 0.92, "score": 0.25},
+            "right_ear": {"x": 0.55, "y": 0.32, "score": 0.25},
+            "nose": {"x": 0.47, "y": 0.34, "score": 0.85},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    dbg = res["rep_debug"]
+    assert dbg["valid_reps_count"] == 5, f"Expected 5 reps, got {dbg}"
+    assert res["total_reps"] == 5
+    assert isinstance(dbg["peak_times_s"], list) and len(dbg["peak_times_s"]) >= 5
+    assert isinstance(dbg["valley_times_s"], list) and len(dbg["valley_times_s"]) >= 5
+
+
+def test_3_4_lateral_incline_press_tilted_shoulders_asym_wrists_not_frontal():
+    """
+    Bloque 4.2: 3/4 lateral multipower incline press with tilted shoulders in Y and
+    wrists asymmetric around mid_shoulder_x -> camera_plane != 'frontal',
+    moment_arms_2d_valid == True, no narrow-grip alert or grip_ratio.
+    """
+    fps = 15.0
+    n_frames = int(12.0 * fps)
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    boxes = []
+    for f in range(n_frames):
+        t = timestamps[f]
+        u = 0.5 + 0.5 * math.cos(2.0 * math.pi * (t / 3.0))
+        wr_y = 0.50 - 0.16 * u
+        boxes.append({"cx": 0.48, "cy": 0.55, "bw": 0.34, "bh": 0.52, "conf": 0.88})
+        frames_keypoints.append({
+            "left_shoulder": {"x": 0.42, "y": 0.40, "score": 0.90},
+            "right_shoulder": {"x": 0.54, "y": 0.45, "score": 0.85},  # tilted in Y (0.05 > 0.25*0.12=0.03)
+            "left_elbow": {"x": 0.40, "y": 0.54, "score": 0.88},
+            "right_elbow": {"x": 0.58, "y": 0.56, "score": 0.85},
+            "left_wrist": {"x": 0.49, "y": wr_y, "score": 0.88},  # both wrists shifted right of mid_x=0.48
+            "right_wrist": {"x": 0.62, "y": wr_y - 0.02, "score": 0.85},
+            "left_hip": {"x": 0.50, "y": 0.65, "score": 0.85},
+            "right_hip": {"x": 0.55, "y": 0.66, "score": 0.80},
+            "left_knee": {"x": 0.52, "y": 0.80, "score": 0.80},
+            "right_knee": {"x": 0.56, "y": 0.80, "score": 0.80},
+            "left_ankle": {"x": 0.52, "y": 0.92, "score": 0.80},
+            "right_ankle": {"x": 0.56, "y": 0.92, "score": 0.80},
+            "left_ear": {"x": 0.43, "y": 0.32, "score": 0.85},
+            "right_ear": {"x": 0.50, "y": 0.33, "score": 0.80},
+            "nose": {"x": 0.46, "y": 0.34, "score": 0.88},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="incline_press",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["camera_plane"] != "frontal"
+    assert res["moment_arms_2d_valid"] is True
+    for af in res["alignment_frames"]:
+        assert "grip_ratio" not in af["metrics"]
+        assert "forearm_inward" not in af["metrics"]
+        assert af["status"] != "caution" or "Agarre estrecho" not in af.get("clinical_note", "")
 
 
 if __name__ == "__main__":

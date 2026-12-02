@@ -392,6 +392,8 @@ export interface BiomechanicsAnalysisResponse {
     signal_ptp_raw: number;
     raw_peaks_count: number;
     raw_valleys_count: number;
+    peak_times_s?: number[];
+    valley_times_s?: number[];
     valid_reps_count: number;
     rejected_rep_reasons: string[];
   };
