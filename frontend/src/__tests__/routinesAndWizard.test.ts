@@ -23,7 +23,7 @@ const BROAD_GROUP_MAP: Record<string, string> = {
   calves: 'calves',
   abdominals: 'abdominals',
   adductors: 'adductors',
-  abductors: 'adductors'
+  abductors: 'glutes'
 };
 
 const isMusclePrioritized = (muscle: string, priorities: string[]): boolean => {

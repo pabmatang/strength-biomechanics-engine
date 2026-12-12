@@ -20,9 +20,9 @@ import {
 } from '../utils/videoCompressor';
 import { MAX_ANALYSIS_CLIP_SECONDS } from '../components/VideoPoseAnalysisModal';
 
-describe('40s Sliding-Window Video Trimmer', () => {
-  it('sets MAX_ANALYSIS_CLIP_SECONDS to 40s', () => {
-    expect(MAX_ANALYSIS_CLIP_SECONDS).toBe(40.0);
+describe('60s Sliding-Window Video Trimmer', () => {
+  it('sets MAX_ANALYSIS_CLIP_SECONDS to 60s', () => {
+    expect(MAX_ANALYSIS_CLIP_SECONDS).toBe(60.0);
   });
 
   it('slides window across a 75s video while preserving exact span', () => {
@@ -40,9 +40,9 @@ describe('40s Sliding-Window Video Trimmer', () => {
     expect(atEnd).toEqual({ start: 25.0, end: 60.0 });
   });
 
-  it('caps span at MAX_ANALYSIS_CLIP_SECONDS (40s)', () => {
-    const capped = computeSlidingTrimWindow(10.0, 55.0, 90.0, MAX_ANALYSIS_CLIP_SECONDS);
-    expect(capped.end - capped.start).toBe(40.0);
+  it('caps span at MAX_ANALYSIS_CLIP_SECONDS (60s)', () => {
+    const capped = computeSlidingTrimWindow(10.0, 75.0, 90.0, MAX_ANALYSIS_CLIP_SECONDS);
+    expect(capped.end - capped.start).toBe(60.0);
   });
 
   it('strictly bounds result player inside [startSec, endSec] without seeking outside trim', () => {

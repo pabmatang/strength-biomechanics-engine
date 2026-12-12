@@ -86,7 +86,7 @@ import {
 import { sendVideoTelemetry, TelemetryAnalysisResponse, VideoTelemetryPayload } from '../utils/api';
 import { ErrorBoundary } from './ErrorBoundary';
 
-export const MAX_ANALYSIS_CLIP_SECONDS = 40.0;
+export const MAX_ANALYSIS_CLIP_SECONDS = 60.0;
 
 /**
  * 7-stimulating-reps window model for effective hypertrophy volume.
@@ -3608,7 +3608,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         </button>
                       )}
                       <span className="text-slate-400 font-mono">
-                        {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 40s)
+                        {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 60s)
                       </span>
                     </div>
                   </div>

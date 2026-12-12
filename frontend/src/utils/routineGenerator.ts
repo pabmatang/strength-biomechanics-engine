@@ -50,7 +50,7 @@ export const BROAD_GROUP_MAP: Record<string, string> = {
   calves: 'calves',
   abdominals: 'abdominals',
   adductors: 'adductors',
-  abductors: 'adductors'
+  abductors: 'glutes'
 };
 
 export const ALL_DISPLAY_MUSCLES: { key: string; label: string; defaultGroup: string }[] = [
@@ -64,7 +64,7 @@ export const ALL_DISPLAY_MUSCLES: { key: string; label: string; defaultGroup: st
   { key: 'hamstrings', label: 'Isquiosurales (Femoral)', defaultGroup: 'legs' },
   { key: 'glutes', label: 'Glúteo', defaultGroup: 'legs' },
   { key: 'calves', label: 'Gemelos / Pantorrilla', defaultGroup: 'legs' },
-  { key: 'adductors', label: 'Aductores / Abductores', defaultGroup: 'legs' },
+  { key: 'adductors', label: 'Aductores (Cerrar piernas)', defaultGroup: 'legs' },
   { key: 'abdominals', label: 'Abdomen & Core', defaultGroup: 'core' }
 ];
 
@@ -760,11 +760,17 @@ export function generateWizardRoutines(options: RoutineGeneratorOptions): Routin
     variantBias?: DayQueueItem['bias'],
     preferCompound: boolean = false
   ): ExerciseTemplate => {
-    let pool = allowedExercises.filter(t => t.muscle_group === muscle && !usedIds.has(t.id));
+    let pool = allowedExercises.filter(
+      t =>
+        (t.muscle_group === muscle || (muscle === 'glutes' && !preferCompound && t.muscle_group === 'abductors')) &&
+        !usedIds.has(t.id)
+    );
 
     // Allow repeating irreplaceable isolations across Day A / Day B if no other unused machine exists
     if (pool.length === 0) {
-      pool = allowedExercises.filter(t => t.muscle_group === muscle);
+      pool = allowedExercises.filter(
+        t => t.muscle_group === muscle || (muscle === 'glutes' && t.muscle_group === 'abductors')
+      );
     }
     if (pool.length === 0) {
       pool = allowedExercises.filter(

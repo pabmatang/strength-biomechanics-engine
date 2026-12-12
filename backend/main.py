@@ -604,7 +604,8 @@ def extract_push_snapshot_frames(
 def compute_vbt_and_rom_metrics(
     repetitions_summary: List[Dict[str, Any]],
     weight_kg: Optional[float] = None,
-    camera_plane: str = "lateral_right"
+    camera_plane: str = "lateral_right",
+    clip_truncated_at_end: bool = False
 ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[float]]:
     """
     Computes VBT velocity loss, RIR/RPE, and ROM comparison strictly from the
@@ -690,7 +691,16 @@ def compute_vbt_and_rom_metrics(
             for r in repetitions_summary:
                 r["sticking_point_sec"] = None
 
-        vbt_confidence = "low" if (N < 3 or (camera_plane == "frontal" and vel_loss < 8.0)) else "high"
+        vbt_confidence = "low" if (N < 3 or (camera_plane == "frontal" and vel_loss < 8.0) or clip_truncated_at_end) else "high"
+        if clip_truncated_at_end and exact_rir < 1.0:
+            exact_rir = 1.0
+            exact_rpe = 9.0
+            rir_str = "RIR 1+"
+            vbt_proximity = "effective_growth"
+            status_text = "Clip cortado al final de la serie"
+            vbt_verdict = (
+                f"{vbt_verdict} El vídeo se corta justo al final de la serie: el RIR real podría ser mayor si aún quedaba 1+ repetición en recámara."
+            )
         intensity_metrics = {
             "estimated_rir": rir_str,
             "estimated_rpe": exact_rpe,
@@ -4319,10 +4329,27 @@ def process_kinematics(
     else:
         v_fail = 42.0
 
+    clip_truncated_at_end = False
+    if total_reps >= 2 and len(timestamps) > 1:
+        _last_rep = repetitions_summary[-1]
+        _tail_gap = float(timestamps[-1]) - float(_last_rep.get("end_time", 0.0)) - float(timestamps[0])
+        _med_pca_r = max(1e-4, float(np.median([float(r.get("pca_rom", 1.0)) for r in repetitions_summary])))
+        _last_pca_r = float(_last_rep.get("pca_rom", _med_pca_r))
+        _end_f_idx = min(n_frames - 1, int(_last_rep.get("end_frame", n_frames - 1)))
+        _active_tail_motion = bool(
+            pca_smooth is not None
+            and pca_p95_p5 > 1e-4
+            and abs(float(pca_smooth[-1]) - float(pca_smooth[_end_f_idx])) > 0.15 * pca_p95_p5
+        )
+        _hit_long_cap = float(timestamps[-1] - timestamps[0]) >= 39.0
+        if _tail_gap < 0.45 and (_last_pca_r < 0.85 * _med_pca_r or _active_tail_motion or _hit_long_cap):
+            clip_truncated_at_end = True
+
     intensity_metrics, rep_comparison, estimated_1rm_kg = compute_vbt_and_rom_metrics(
         repetitions_summary=repetitions_summary,
         weight_kg=weight_kg,
-        camera_plane=camera_plane
+        camera_plane=camera_plane,
+        clip_truncated_at_end=clip_truncated_at_end
     )
 
     # Gatekeeper Anti-Hallucination check:
@@ -4522,6 +4549,18 @@ def process_kinematics(
                 notes.append(f"Ángulo de torso muy horizontal ({torso_deg:.0f}°): vigila la estabilidad lumbar.")
             else:
                 notes.append(f"Columna neutra y torso estable ({torso_deg:.0f}°).")
+
+            if not is_stretch_phase:
+                # En tracción (remo en T / remo sentado), evaluar ángulo recto (~90°) en contracción con margen 3/4 [45°-115°]
+                if 45.0 <= el_deg <= 115.0:
+                    notes.append(f"Ángulo de codo en contracción ({el_deg:.0f}°): cercano al ángulo recto (~90° con margen de perspectiva 3/4).")
+                elif el_deg > 115.0:
+                    status = "caution"
+                    notes.append(f"Recorrido corto en contracción (codo {el_deg:.0f}° > 115°): acerca más el codo hacia ~90° en el pico.")
+                else:
+                    status = "caution"
+                    notes.append(f"Flexión excesiva de codo ({el_deg:.0f}° < 45°): evita cerrar demasiado el antebrazo para no sobrecargar el bíceps.")
+            else:
                 notes.append(f"Ángulo de codo ({el_deg:.0f}°) alineado con la línea de tracción.")
         else:
             angles_dict = {"knee_deg": kn_deg, "hip_deg": hp_deg}
@@ -6039,7 +6078,7 @@ def analyze(
         frames_rgb, timestamps, duration = sample_video_frames(
             temp_path,
             target_fps=15.0,
-            max_frames=600,
+            max_frames=900,
             start_time=sample_start,
             end_time=sample_end
         )
