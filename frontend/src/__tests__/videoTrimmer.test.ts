@@ -18,7 +18,7 @@ import {
   createFrozenTrimRange,
   resolveEffectivePlayerRange,
 } from '../utils/videoCompressor';
-import { MAX_ANALYSIS_CLIP_SECONDS } from '../components/VideoPoseAnalysisModal';
+import { MAX_ANALYSIS_CLIP_SECONDS, ANALYSIS_VIEW_TABS } from '../components/VideoPoseAnalysisModal';
 
 describe('60s Sliding-Window Video Trimmer', () => {
   it('sets MAX_ANALYSIS_CLIP_SECONDS to 60s', () => {
@@ -134,5 +134,10 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(html).toContain('Ajustar recorte y reintentar');
     expect(html).toContain('No se detecta suficiente parte de la serie');
     expect(html).not.toContain('RIR 4+');
+  });
+
+  it('exposes exactly 2 analysis tabs (Intensidad and Técnica)', () => {
+    expect(ANALYSIS_VIEW_TABS.map((t) => t.id)).toEqual(['intensity', 'technique']);
+    expect(ANALYSIS_VIEW_TABS.map((t) => t.label)).toEqual(['Intensidad', 'Técnica']);
   });
 });

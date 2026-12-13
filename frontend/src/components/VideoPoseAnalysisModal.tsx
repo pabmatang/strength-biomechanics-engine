@@ -42,7 +42,8 @@ import {
   Edit3,
   Target,
   Sparkles,
-  Compass
+  Compass,
+  ZoomIn
 } from 'lucide-react';
 import { AnthropometricProfileModal } from './AnthropometricProfileModal';
 import { EffectiveVolumeAudit } from './EffectiveVolumeAudit';
@@ -75,7 +76,12 @@ import {
   RepComparison
 } from '../services/modalBiomechanicsClient';
 
-export type AnalysisView = 'velocity' | 'coach' | 'alignment' | 'stimulus';
+export type AnalysisView = 'intensity' | 'technique';
+
+export const ANALYSIS_VIEW_TABS: { id: AnalysisView; label: string; sub: string }[] = [
+  { id: 'intensity', label: 'Intensidad', sub: 'VBT, RIR y Fatiga' },
+  { id: 'technique', label: 'Técnica', sub: 'Alineación, Hitos y Estímulo' },
+];
 import {
   LoadType,
   TargetMuscle,
@@ -552,7 +558,7 @@ const SingleSnapshotCanvas: React.FC<{
   isCalibrating: boolean;
   pulleyOrigin: { x: number; y: number } | null;
   onSetPulleyOrigin: (pt: { x: number; y: number }) => void;
-}> = ({ title, badge, b64, joints, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
+}> = ({ title, badge, b64, joints, loadType, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [leverInfo, setLeverInfo] = useState<LeverInfo | null>(null);
@@ -705,7 +711,7 @@ const SingleSnapshotCanvas: React.FC<{
           if (dSh + dEl > 2) {
             const pctSh = Math.round(((dSh + eps) / totD) * 100);
             const pctEl = 100 - pctSh;
-            ratioText = `${joint1}: ${pctSh}% · ${joint2}: ${pctEl}%`;
+            ratioText = Math.abs(pctSh - pctEl) < 5 ? 'Palanca equilibrada' : `${joint1}: ${pctSh}% · ${joint2}: ${pctEl}%`;
           }
 
           setLeverInfo({
@@ -820,7 +826,11 @@ const SingleSnapshotCanvas: React.FC<{
         <div className="flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-cyan-400" />
           <span className="text-slate-300 font-medium">
-            {leverInfo?.mode === 'cable' ? 'Brazo Palanca (Cable):\u00A0' : 'Brazo Momento (Gravedad):\u00A0'}
+            {leverInfo?.mode === 'cable'
+              ? 'Brazo Palanca (Cable):\u00A0'
+              : (loadType === 'machine' || /row|remo|t_bar|press_machine|chest_press/i.test(exerciseType || ''))
+              ? 'Perfil de Palanca / Máquina:\u00A0'
+              : 'Brazo Momento (Gravedad):\u00A0'}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -1090,8 +1100,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     checkInStepRef.current = checkInStep;
   }, [checkInStep]);
 
-  // 4 Commercial Biomechanical Analysis Views
-  const [activeView, setActiveView] = useState<AnalysisView>('velocity');
+  // 2 Clean Biomechanical Analysis Views (Intensidad & Técnica)
+  const [activeView, setActiveView] = useState<AnalysisView>('intensity');
   const [showRepComparison, setShowRepComparison] = useState<boolean>(false);
   const [activeTimelineCue, setActiveTimelineCue] = useState<TimelineCue | null>(null);
   const [stimulusDisplayMode, setStimulusDisplayMode] = useState<'video' | 'snapshots'>('snapshots');
@@ -1977,9 +1987,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     };
 
     // -------------------------------------------------------------
-    // VIEW 1: VELOCIDAD E INTENSIDAD (VBT & FORMA DEGRADADA)
+    // VIEW 1: INTENSIDAD (VBT & FORMA DEGRADADA)
     // -------------------------------------------------------------
-    if (view === 'velocity') {
+    if (view === 'intensity') {
       // Speed-gradient load tracker trail (last 20 frames)
       if (analysisData?.frames && analysisData.frames.length > 0) {
         const curIdx = frame.frame_idx ?? 0;
@@ -2097,9 +2107,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     }
 
     // -------------------------------------------------------------
-    // VIEW 2: COACH IA (TIMELINE INTERACTIVA & CUES CLÍNICOS)
+    // VIEW 2: TÉCNICA (ESQUELETO LIMPIO + CUE ACTIVO)
     // -------------------------------------------------------------
-    else if (view === 'coach') {
+    else if (view === 'technique') {
       if (isUpper) {
         drawThickSegment(pSh, pEl, '#10B981', 3.5);
         drawThickSegment(pEl, pWr, '#34D399', 3.5);
@@ -2146,135 +2156,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
           drawPillTag(targetJ.x - 30, targetJ.y - 24, cue.badge, cue.type === 'critical' ? '#EF4444' : '#F59E0B', '#FEF08A');
         }
       }
-    }
-
-    // -------------------------------------------------------------
-    // VIEW 3: ALINEACIÓN Y MOLESTIAS (ESQUELETO LIMPIO Y PREVENCIÓN)
-    // -------------------------------------------------------------
-    else if (view === 'alignment') {
-      const checks = options.alignmentChecks || [];
-      const getJointStatus = (jointKey: string) => {
-        const found = checks.find(c => (c.joint || '').toLowerCase().includes(jointKey));
-        return found ? found.status : 'pass';
-      };
-
-      if (isUpper) {
-        drawThickSegment(pSh, pEl, '#10B981', 3.5);
-        drawThickSegment(pEl, pWr, '#34D399', 3.5);
-        drawNodePoint(pSh, '#10B981', 5.0);
-        drawNodePoint(pEl, '#10B981', 5.0);
-        drawNodePoint(pWr, '#34D399', 5.0);
-        drawAngleArc(pEl, pSh, pWr, 24, '#38BDF8');
-
-        const elStatus = getJointStatus('codo') !== 'pass' ? getJointStatus('codo') : getJointStatus('elbow');
-        const shStatus = getJointStatus('hombro') !== 'pass' ? getJointStatus('hombro') : getJointStatus('shoulder');
-        const elAngle = Math.round(frame.angles?.elbow ?? 90);
-        const shAngle = Math.round(frame.angles?.shoulder ?? 45);
-
-        let elTagY = pEl.y - 18;
-        let shTagY = pSh.y - 18;
-        // Anti-collision: if vertical distance between Codo and Hombro is < 34px, push them apart
-        if (Math.abs(elTagY - shTagY) < 34) {
-          if (elTagY < shTagY) {
-            elTagY -= 18;
-            shTagY += 18;
-          } else {
-            elTagY += 18;
-            shTagY -= 18;
-          }
-        }
-
-        if (elStatus === 'warning' || elStatus === 'critical') {
-          drawPillTag(pEl.x - 45, elTagY, `⚠️ Codo: ${elAngle}°`, elStatus === 'critical' ? '#EF4444' : '#F59E0B', '#FFFFFF');
-        } else {
-          drawPillTag(pEl.x - 36, elTagY, `Codo: ${elAngle}°`, '#38BDF8', '#38BDF8');
-        }
-
-        if (shStatus === 'warning' || shStatus === 'critical') {
-          drawPillTag(pSh.x - 48, shTagY, `⚠️ Hombro: ${shAngle}°`, shStatus === 'critical' ? '#EF4444' : '#F59E0B', '#FFFFFF');
-        } else {
-          drawPillTag(pSh.x - 40, shTagY, `Hombro: ${shAngle}°`, '#10B981', '#10B981');
-        }
-      } else {
-        if (pEar.valid) {
-          drawThickSegment(pEar, pSh, '#10B981', 3.5);
-          drawNodePoint(pEar, '#10B981', 4.5);
-        }
-        drawThickSegment(pSh, pHp, '#10B981', 3.5);
-        drawThickSegment(pHp, pKn, '#10B981', 3.5);
-        drawThickSegment(pKn, pAk, '#34D399', 3.5);
-        drawNodePoint(pSh, '#10B981', 5.0);
-        drawNodePoint(pHp, '#10B981', 5.0);
-        drawNodePoint(pKn, '#10B981', 5.0);
-        drawNodePoint(pAk, '#38BDF8', 5.0);
-        drawAngleArc(pHp, pSh, pKn, 24, '#38BDF8');
-        drawAngleArc(pKn, pHp, pAk, 20, '#10B981');
-
-        const hpStatus = getJointStatus('cadera') !== 'pass' ? getJointStatus('cadera') : (getJointStatus('hip') !== 'pass' ? getJointStatus('hip') : getJointStatus('pelvis'));
-        const knStatus = getJointStatus('rodilla') !== 'pass' ? getJointStatus('rodilla') : getJointStatus('knee');
-        const hpAngle = Math.round(frame.angles?.hip ?? 120);
-        const knAngle = Math.round(frame.angles?.knee ?? 90);
-
-        let hpTagY = pHp.y - 18;
-        let knTagY = pKn.y - 14;
-        // Anti-collision: if vertical distance between Cadera and Rodilla is < 34px, push them apart
-        if (Math.abs(hpTagY - knTagY) < 34) {
-          if (hpTagY < knTagY) {
-            hpTagY -= 18;
-            knTagY += 18;
-          } else {
-            hpTagY += 18;
-            knTagY -= 18;
-          }
-        }
-
-        if (hpStatus === 'warning' || hpStatus === 'critical') {
-          drawPillTag(pHp.x - 48, hpTagY, `⚠️ Cadera: ${hpAngle}°`, hpStatus === 'critical' ? '#EF4444' : '#F59E0B', '#FFFFFF');
-        } else {
-          drawPillTag(pHp.x - 42, hpTagY, `Cadera: ${hpAngle}°`, '#38BDF8', '#38BDF8');
-        }
-
-        if (knStatus === 'warning' || knStatus === 'critical') {
-          drawPillTag(pKn.x - 48, knTagY, `⚠️ Rodilla: ${knAngle}°`, knStatus === 'critical' ? '#EF4444' : '#F59E0B', '#FFFFFF');
-        } else {
-          drawPillTag(pKn.x - 42, knTagY, `Rodilla: ${knAngle}°`, '#10B981', '#10B981');
-        }
-      }
-
-      // Check non-angle alignment warnings (e.g. Lumbar / Muñeca)
-      checks.forEach(chk => {
-        if (chk.status === 'warning' || chk.status === 'critical') {
-          const jName = (chk.joint || '').toLowerCase();
-          let targetJ = null;
-          let label = `⚠️ ${chk.joint}`;
-          if (jName.includes('columna') || jName.includes('lumbar') || jName.includes('espalda')) {
-            targetJ = pHp;
-            label = '⚠️ Lumbar';
-          } else if (jName.includes('muñeca') || jName.includes('wrist')) {
-            targetJ = pWr;
-            label = '⚠️ Muñeca';
-          }
-
-          if (targetJ && targetJ.valid && !jName.includes('rodilla') && !jName.includes('knee') && !jName.includes('cadera') && !jName.includes('hip') && !jName.includes('codo') && !jName.includes('elbow') && !jName.includes('hombro') && !jName.includes('shoulder')) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(targetJ.x, targetJ.y, 16, 0, 2 * Math.PI);
-            ctx.lineWidth = 2.0;
-            ctx.strokeStyle = chk.status === 'critical' ? '#EF4444' : '#F59E0B';
-            ctx.setLineDash([4, 3]);
-            ctx.stroke();
-            ctx.restore();
-            drawPillTag(targetJ.x - 24, targetJ.y - 32, label, chk.status === 'critical' ? '#EF4444' : '#F59E0B', '#FFFFFF');
-          }
-        }
-      });
-    }
-
-    // -------------------------------------------------------------
-    // VIEW 4: ESTÍMULO Y RADIOGRAFÍA (VÍDEO EN DIRECTO)
-    // -------------------------------------------------------------
-    else if (view === 'stimulus') {
-      // El vídeo se mantiene limpio sin sobrecargar con esqueleto morado en directo
     }
 
     // Ghost session comparison overlay
@@ -2997,16 +2878,14 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     );
   }, [analysisData, activeExercise]);
 
-  // 4 Commercial Biomechanical View Switcher Buttons
+  // 2 Clean Commercial Biomechanical View Switcher Buttons
   const viewTabs: { id: AnalysisView; label: string; sub: string; icon: any }[] = [
-    { id: 'velocity', label: 'Velocidad', sub: 'VBT e Intensidad', icon: Gauge },
-    { id: 'coach', label: 'Puntos Clave', sub: 'Línea de Tiempo', icon: MessageSquare },
-    { id: 'alignment', label: 'Alineación', sub: 'Salud y Lesiones', icon: ShieldCheck },
-    { id: 'stimulus', label: 'Estímulo', sub: 'Radiografía y Polea', icon: Dna },
+    { id: 'intensity', label: 'Intensidad', sub: 'VBT, RIR y Fatiga', icon: Gauge },
+    { id: 'technique', label: 'Técnica', sub: 'Alineación, Hitos y Estímulo', icon: ShieldCheck },
   ];
 
   const viewSwitcherButtons = (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 rounded-2xl bg-slate-900 border border-slate-800">
+    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900 border border-slate-800">
       {viewTabs.map((tab) => {
         const Icon = tab.icon;
         const isActive = activeView === tab.id;
@@ -3015,14 +2894,10 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
             key={tab.id}
             type="button"
             onClick={() => setActiveView(tab.id)}
-            className={`py-2 px-2.5 rounded-xl text-xs font-black flex flex-col items-center justify-center gap-0.5 transition-all ${
+            className={`py-2 px-3 rounded-xl text-xs font-black flex flex-col items-center justify-center gap-0.5 transition-all ${
               isActive
-                ? tab.id === 'velocity'
+                ? tab.id === 'intensity'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-lg shadow-cyan-500/10'
-                  : tab.id === 'coach'
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-lg shadow-emerald-500/10'
-                  : tab.id === 'alignment'
-                  ? 'bg-blue-500/20 text-blue-300 border border-blue-500/40 shadow-lg shadow-blue-500/10'
                   : 'bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-lg shadow-purple-500/10'
                 : 'text-slate-400 hover:text-white hover:bg-slate-800/50 border border-transparent'
             }`}
@@ -3103,7 +2978,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 )}
 
                 {/* Zoom & Pan Controls */}
-                <div className="flex items-center gap-1 bg-slate-950/80 p-1 rounded-xl border border-slate-800">
+                <div className="flex items-center gap-1 bg-slate-950/80 px-1.5 py-1 rounded-xl border border-slate-800">
+                  <ZoomIn className="w-3 h-3 text-slate-400 mr-0.5" />
+                  <span className="text-[10px] text-slate-400 font-bold hidden sm:inline">Zoom:</span>
                   <button
                     type="button"
                     onClick={() => { setZoom(1); setPanOffset({ x: 0, y: 0 }); }}
@@ -3146,20 +3023,24 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   <span>{showLeverArms ? 'Detalles: ON' : 'Detalles: OFF'}</span>
                 </button>
 
-                {/* Ghost Skeleton Toggle */}
-                {previousSessionData && (
+                {/* Ghost Skeleton Toggle (bidirectionally synced with Rep 1 Comparison) */}
+                {(previousSessionData || analysisData?.rep_comparison) && (
                   <button
                     type="button"
-                    onClick={() => setShowGhostSkeleton(prev => !prev)}
+                    onClick={() => {
+                      const nextOn = !(showGhostSkeleton || showRepComparison);
+                      setShowGhostSkeleton(nextOn);
+                      setShowRepComparison(nextOn);
+                    }}
                     className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1.5 transition active:scale-95 ${
-                      showGhostSkeleton
+                      (showGhostSkeleton || showRepComparison)
                         ? 'bg-cyan-500/25 text-cyan-300 border-cyan-400/50 shadow-sm shadow-cyan-500/20'
                         : 'bg-slate-950/80 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
                     }`}
-                    title={showGhostSkeleton ? 'Ocultar Fantasma de Sesión Anterior' : 'Comparar con Esqueleto Fantasma de Sesión Anterior'}
+                    title={(showGhostSkeleton || showRepComparison) ? 'Ocultar Fantasma (Rep 1 / Sesión Anterior)' : 'Mostrar Fantasma (Rep 1 / Sesión Anterior)'}
                   >
                     <span>👻</span>
-                    <span>{showGhostSkeleton ? 'Fantasma: ON' : 'Fantasma: OFF'}</span>
+                    <span>{(showGhostSkeleton || showRepComparison) ? 'Fantasma: ON' : 'Fantasma: OFF'}</span>
                   </button>
                 )}
               </div>
@@ -3484,45 +3365,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 </div>
               )}
 
-              {/* Coach IA Floating HUD Banner */}
-              {activeView === 'coach' && activeTimelineCue && (
-                <div className="absolute bottom-3 inset-x-3 bg-slate-900/95 backdrop-blur-md border border-cyan-500/40 rounded-xl p-2.5 shadow-2xl z-20 flex items-start justify-between gap-2.5 animate-fadeIn">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <span className={`p-1.5 rounded-lg text-white shrink-0 mt-0.5 ${
-                      activeTimelineCue.type === 'critical' || activeTimelineCue.type === 'error'
-                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                        : activeTimelineCue.type === 'warning'
-                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                    }`}>
-                      <MessageSquare className="w-4 h-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-black text-white">{activeTimelineCue.badge}</span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950 text-cyan-300 border border-cyan-800">
-                          {activeTimelineCue.timestamp_sec.toFixed(1)}s · Cámara Lenta 0.5x
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-300 mt-0.5 leading-snug">{activeTimelineCue.message}</p>
-                      <p className="text-xs font-bold text-cyan-300 mt-1 flex items-center gap-1">
-                        <span>🔧 Corrección:</span>
-                        <span className="text-white font-normal">{activeTimelineCue.technical_fix}</span>
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTimelineCue(null)}
-                    className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 shrink-0"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
-
-              {/* HUD Telemetry Badges */}
-              {pipelineState === 'ready' && !activeTimelineCue && (() => {
+              {/* HUD Telemetry Badges (clean, no floating cue box covering video, never m/s) */}
+              {pipelineState === 'ready' && (() => {
                 const lastRepEnd = analysisData?.repetitions_summary?.length
                   ? analysisData.repetitions_summary[analysisData.repetitions_summary.length - 1].end_time
                   : Infinity;
@@ -3547,7 +3391,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       ? `${analysisData?.total_reps ?? 0} REPS`
                       : (currentFrame?.phase || 'IDLE')}
                   </span>
-                  {activeView === 'velocity' ? (
+                  {activeView === 'intensity' ? (
                     <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 text-cyan-200 text-[10px] font-mono font-bold shadow-md">
                       {(() => {
                         const loss = Math.round(
@@ -3556,22 +3400,15 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                           0
                         );
                         const relVelPct = Math.max(0, Math.min(100, 100 - Math.max(0, loss)));
-                        return `Última rep: ${relVelPct}% vel`;
+                        const repNum = currentFrame?.rep_number && currentFrame.rep_number > 0 ? currentFrame.rep_number : (analysisData?.total_reps ?? 1);
+                        return `Rep #${repNum} · ${relVelPct}% vel.`;
                       })()}
                     </span>
-                  ) : activeView === 'coach' ? (
-                    <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-emerald-500/40 text-emerald-200 text-[10px] font-mono font-bold shadow-md">
-                      Supervisión IA Activa
-                    </span>
-                  ) : activeView === 'alignment' ? (
+                  ) : (
                     <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-blue-500/40 text-blue-200 text-[10px] font-mono font-bold shadow-md">
                       {isUpperBody
                         ? `Codo: ${Math.round(currentFrame?.angles?.elbow ?? 90)}° · Hombro: ${Math.round(currentFrame?.angles?.shoulder ?? 45)}°`
                         : `Cadera: ${Math.round(currentFrame?.angles?.hip ?? 120)}° · Rodilla: ${Math.round(currentFrame?.angles?.knee ?? 90)}°`}
-                    </span>
-                  ) : (
-                    <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-purple-500/40 text-purple-200 text-[10px] font-mono font-bold shadow-md">
-                      Estímulo: {analysisData?.stimulus_and_specificity?.target_muscle || (isUpperBody ? 'Pectoral' : 'Glúteo')}
                     </span>
                   )}
                 </div>
@@ -3741,7 +3578,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     {(() => {
                       const rirCurrent = Number(analysisData?.intensity_audit?.rir_estimated ?? analysisData?.intensity_metrics?.exact_rir ?? 2);
                       const totalRepsCurrent = analysisData?.total_reps ?? 0;
-                      const validMarkers = analysisData.timeline_cues.filter(c => !(c.badge === 'Esfuerzo Terminal' && (rirCurrent >= 3.0 || totalRepsCurrent < 4)));
+                      const validMarkers = analysisData.timeline_cues
+                        .filter(c => !(c.badge === 'Esfuerzo Terminal' && (rirCurrent >= 3.0 || totalRepsCurrent < 4)))
+                        .slice(0, 3);
                       return validMarkers.map((cue, idx) => {
                         const pct = Math.max(0, Math.min(100, (cue.timestamp_sec / effectiveTotalDuration) * 100));
                         const isCritical = cue.type === 'critical' || cue.type === 'error';
@@ -3794,6 +3633,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
                 <div className="flex items-center gap-1.5">
                   <div className="flex items-center gap-1">
+                    <span className="text-[10px] text-slate-400 font-bold hidden sm:inline mr-0.5">Vel:</span>
                     {[0.5, 1.0, 1.5].map((spd) => (
                       <button
                         key={spd}
@@ -4135,9 +3975,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
             {/* DYNAMIC 4-VIEW METRIC PANELS */}
 
             {/* ============================================================== */}
-            {/* VIEW 1: VELOCIDAD E INTENSIDAD (VBT & FATIGA)                   */}
+            {/* VIEW 1: INTENSIDAD (VBT, RIR Y FATIGA)                         */}
             {/* ============================================================== */}
-            {activeView === 'velocity' && (
+            {activeView === 'intensity' && (
               <>
                 {/* Superuser / Dev-only GPU Pipeline Timings & Fixture Export */}
                 {isSuperUser && analysisData?.timings && (
@@ -4277,7 +4117,13 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   {analysisData?.rep_comparison && (
                     <button
                       type="button"
-                      onClick={() => setShowRepComparison(prev => !prev)}
+                      onClick={() => {
+                        setShowRepComparison(prev => {
+                          const nextVal = !prev;
+                          setShowGhostSkeleton(nextVal);
+                          return nextVal;
+                        });
+                      }}
                       className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-between border transition ${
                         showRepComparison
                           ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-md shadow-cyan-500/10'
@@ -4295,12 +4141,13 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   )}
                 </div>
 
-                {/* Comparativa con Sesión Anterior (si existe en historial local) */}
-                {previousSessionData?.v_best && analysisData?.intensity_metrics?.v_best && (() => {
+                {/* Comparativa con Sesión Anterior (solo si existe sesión previa real) */}
+                {previousSessionData?.v_best && (previousSessionData?.total_reps ?? 0) > 0 && analysisData?.intensity_metrics?.v_best && (() => {
                   const curV = analysisData.intensity_metrics.v_best;
                   const prevV = previousSessionData.v_best;
                   const diffPct = Math.round(((curV - prevV) / prevV) * 100);
-                  const isFaster = diffPct >= 0;
+                  if (diffPct === 0) return null;
+                  const isFaster = diffPct > 0;
                   return (
                     <div className="flex items-center justify-between px-3.5 py-2 rounded-2xl bg-cyan-950/30 border border-cyan-800/40 text-xs font-mono text-cyan-300">
                       <span className="text-slate-400">Historial de ejercicio:</span>
@@ -4358,120 +4205,36 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   )}
                 </div>
 
-                {/* CARD 3: Veredicto Clínico del Coach IA */}
-                <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                      <Activity className="w-4 h-4 text-emerald-400" />
-                      Veredicto de Intensidad Clínica
-                    </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800">
-                      {analysisData?.intensity_audit?.failure_proximity === 'effective_growth'
-                        ? 'Estímulo Óptimo'
-                        : analysisData?.intensity_audit?.failure_proximity === 'absolute_failure'
-                        ? 'Fallo Muscular'
-                        : 'Submáximo'}
-                    </span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-200 leading-relaxed break-words whitespace-normal">
-                    {analysisData?.intensity_audit?.coach_verdict || "Intensidad y esfuerzo completados de forma controlada dentro del umbral efectivo de hipertrofia."}
-                  </div>
-                </div>
               </>
             )}
 
             {/* ============================================================== */}
-            {/* VIEW 2: PUNTOS CLAVE (TIMELINE INTERACTIVA & CUES)             */}
+            {/* VIEW 2: TÉCNICA (ALINEACIÓN + HITOS CLAVE + ESTÍMULO SIN DUPLICAR) */}
             {/* ============================================================== */}
-            {activeView === 'coach' && (
+            {activeView === 'technique' && (
               <div className="space-y-3">
-                {/* On-demand Coach Review Generator Banner (Superuser / Dev mode only) */}
-                {isSuperUser && (!analysisData?.vlm_used || !analysisData?.timeline_cues || analysisData.timeline_cues.length === 0) && (
-                  <div className="p-4 bg-slate-900/90 rounded-2xl border border-slate-800 text-center space-y-3">
-                    <div className="w-10 h-10 mx-auto rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
-                      <Sparkles className="w-5 h-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <h4 className="text-sm font-bold text-slate-200">Revisión del Coach IA Multimodal</h4>
-                      <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                        Genera una auditoría con Gemini VLM para detectar sticking points y correcciones biomecánicas fotograma a fotograma.
-                      </p>
-                    </div>
-
-                    {isGeneratingCoachReview ? (
-                      <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 text-cyan-300 text-xs font-semibold animate-pulse border border-slate-700">
-                        <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
-                        <span>Analizando con Coach IA (Gemini VLM)...</span>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleGenerateCoachReview}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-bold text-xs shadow-lg hover:from-emerald-500 hover:to-teal-500 transition active:scale-95 shadow-emerald-500/20"
-                      >
-                        <Sparkles className="w-4 h-4 text-emerald-200" />
-                        <span>Generar Revisión del Coach IA</span>
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Friendly Error Banner (e.g. 429 quota error, Superuser only) */}
-                {isSuperUser && coachReviewError && (
-                  <div className="p-3 bg-amber-950/40 border border-amber-800/60 rounded-xl text-xs text-amber-200 space-y-2">
-                    <div className="flex items-start gap-2">
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                      <div className="flex-1">
-                        <span className="font-bold block text-amber-300">Aviso de Cuota</span>
-                        <p className="text-[11px] text-amber-200/90 leading-relaxed mt-0.5">{coachReviewError}</p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleGenerateCoachReview}
-                      disabled={isGeneratingCoachReview}
-                      className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[11px] font-bold text-amber-300 transition"
-                    >
-                      Reintentar Revisión
-                    </button>
-                  </div>
-                )}
-
-                {/* Timeline Cues List (if cues exist) */}
+                {/* SECCIÓN B — HITOS CLAVE (máx. 3 tarjetas) */}
                 {(() => {
                   const rirCurrent = Number(analysisData?.intensity_audit?.rir_estimated ?? analysisData?.intensity_metrics?.exact_rir ?? 2);
                   const totalRepsCurrent = analysisData?.total_reps ?? 0;
-                  const validCues = (analysisData?.timeline_cues || []).filter(c => !(c.badge === 'Esfuerzo Terminal' && (rirCurrent >= 3.0 || totalRepsCurrent < 4)));
+                  const validCues = (analysisData?.timeline_cues || [])
+                    .filter(c => !(c.badge === 'Esfuerzo Terminal' && (rirCurrent >= 3.0 || totalRepsCurrent < 4)))
+                    .slice(0, 3);
 
                   if (validCues.length === 0) {
-                    return (
-                      <div className="p-6 bg-slate-900/60 rounded-2xl border border-slate-800 text-center space-y-2">
-                        <div className="w-10 h-10 mx-auto rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                          <CheckCircle2 className="w-5 h-5" />
-                        </div>
-                        <h4 className="text-xs font-bold text-slate-200">Ejecución Limpia y Estable</h4>
-                        <p className="text-[11px] text-slate-400 max-w-xs mx-auto">
-                          No se han detectado anomalías de trayectoria ni pérdidas críticas de velocidad durante las repeticiones analizadas.
-                        </p>
-                      </div>
-                    );
+                    return null;
                   }
 
                   return (
                     <>
-                      <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-1.5">
-                        <div className="flex items-center justify-between">
+                      <div className="p-3 bg-slate-900/90 rounded-2xl border border-slate-800 flex items-center justify-between">
                           <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
                             <MessageSquare className="w-4 h-4 text-emerald-400" />
-                            Puntos Clave Detectados ({validCues.length})
+                            Hitos Clave ({validCues.length})
                           </span>
                           <span className="text-[10px] font-mono text-slate-400">
-                            Pines interactivos 0.5x
+                            Toca ▶ 0.5x para inspeccionar
                           </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400">
-                          Pulsa en cualquier tarjeta para saltar al segundo exacto en cámara lenta y ver la corrección técnica.
-                        </p>
                       </div>
 
                       <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
@@ -4538,14 +4301,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   </>
                 );
               })()}
-              </div>
-            )}
-
-            {/* ============================================================== */}
-            {/* VIEW 3: ALINEACIÓN Y MOLESTIAS (PREVENCIÓN & SALUD)             */}
-            {/* ============================================================== */}
-            {activeView === 'alignment' && (
-              <div className="space-y-3">
+                {/* SECCIÓN A — 2 FOTOGRAMAS CLAVE DE ALINEACIÓN (UNA SOLA VEZ) */}
                 {/* Contextual Micro Check-In Sensation Feedback (Bloque 2) */}
                 {(perceivedFocus === 'Brazos / Sinergistas' || perceivedFocus === 'Molestia articular') && (
                   <div className="p-3 rounded-2xl bg-purple-950/40 border border-purple-500/40 text-xs space-y-1">
@@ -4572,7 +4328,13 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {analysisData.alignment_frames.map((af) => {
+                      {analysisData.alignment_frames.map((af, afIdx) => {
+                        const isPullOrIso = /row|remo|t_bar|pulldown|pullup|curl|extension|lateral|pec_deck/i.test(
+                          catalogMachine?.canonicalExerciseType || selectedExerciseId || activeExercise.exerciseType || ''
+                        );
+                        const cardTitle = afIdx === 0
+                          ? (isPullOrIso ? '1. Estiramiento' : '1. Fondo')
+                          : (isPullOrIso ? '2. Contracción' : '2. Bloqueo');
                         const badgeCls =
                           af.status === 'risk'
                             ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
@@ -4653,7 +4415,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               </div>
                             )}
                     <div className="p-2.5 space-y-1.5">
-                              <span className="text-[11px] font-bold text-white block">{af.label || af.title}</span>
+                              <span className="text-[11px] font-bold text-white block">{cardTitle}</span>
                               {(af.metrics || af.angles) && (
                                 <div className="flex flex-wrap gap-1">
                                   {Object.entries(af.metrics || af.angles || {})
@@ -4761,23 +4523,22 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 </div>
                 </>
                 )}
-              </div>
-            )}
-
-            {/* ============================================================== */}
-            {/* VIEW 4: ESTÍMULO Y RADIOGRAFÍA (PALANCAS & AJUSTES)              */}
-            {/* ============================================================== */}
-            {activeView === 'stimulus' && (
-              <div className="space-y-3">
-                {/* CARD 1: Factor Limitante y Sinergistas Fraccionales (Top) */}
+                {/* SECCIÓN C — ESTÍMULO Y VOLUMEN */}
                 {(() => {
                   const stim = analysisData?.stimulus_and_specificity;
-                  const limiting = stim?.limiting_factor || {
-                    muscle_id: 'target',
-                    muscle_name: stim?.target_muscle || formatMuscleTarget(activeExercise.targetMuscle),
-                    effective_set_credit: 1.0,
-                    reason: 'Factor limitante principal de la serie.'
-                  };
+                  const unifiedPrimaryMuscle =
+                    catalogMachine?.muscleGroupLabel ||
+                    activeMuscleGroup?.name ||
+                    stim?.target_muscle ||
+                    formatMuscleTarget(activeExercise.targetMuscle);
+                  const limiting = stim?.limiting_factor
+                    ? { ...stim.limiting_factor, muscle_name: unifiedPrimaryMuscle }
+                    : {
+                        muscle_id: 'target',
+                        muscle_name: unifiedPrimaryMuscle,
+                        effective_set_credit: 1.0,
+                        reason: 'Factor limitante principal de la serie.',
+                      };
                   const synergists = stim?.synergists || (stim?.secondary_muscles || []).map((m, idx) => ({
                     muscle_id: `syn_${idx}`,
                     muscle_name: m,
@@ -4964,97 +4725,23 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   );
                 })()}
 
-                {/* Collapsible Accordion: Radiografía Biomecánica (Fotogramas Clave & Palancas Pro) */}
-                {analysisData && (analysisData.snapshot_stretch_b64 || analysisData.snapshot_peak_b64) && (
-                  <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-3">
-                    <button
-                      type="button"
-                      onClick={() => setShowProSnapshots(prev => !prev)}
-                      className="w-full flex items-center justify-between text-xs font-bold text-slate-200 hover:text-white transition"
-                    >
-                      <span className="flex items-center gap-1.5">
-                        <Camera className="w-4 h-4 text-purple-400" />
-                        Ver Radiografía de Palancas (Pro)
-                      </span>
-                      <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${showProSnapshots ? 'rotate-180' : ''}`} />
-                    </button>
-
-                    {showProSnapshots && (
-                      <div className="space-y-3 pt-2 border-t border-slate-800/80">
-                        <div className="flex items-center justify-between flex-wrap gap-2">
-                          <span className="text-[11px] font-semibold text-slate-400">
-                            Fotogramas Clave en Máxima Flexión y Extensión
-                          </span>
-                          {/* Tabs [Ambas] | [Estiramiento] | [Bloqueo] */}
-                          <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-xl border border-slate-800">
+                        {activeExercise.loadType === 'cable' && (
+                          <div className="flex items-center justify-end">
                             <button
                               type="button"
-                              onClick={() => setActiveSnapshotTab('both')}
-                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
-                                activeSnapshotTab === 'both' ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
+                              onClick={() => setIsCalibratingPulley(prev => !prev)}
+                              className={`px-2 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1 transition ${
+                                isCalibratingPulley
+                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 animate-pulse'
+                                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
                               }`}
+                              title="Haz clic sobre la polea en la foto para calcular el brazo de palanca real"
                             >
-                              Ambas
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setActiveSnapshotTab('stretch')}
-                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
-                                activeSnapshotTab === 'stretch' ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              Estiramiento
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setActiveSnapshotTab('peak')}
-                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition ${
-                                activeSnapshotTab === 'peak' ? 'bg-purple-600 text-white shadow-sm' : 'text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              Bloqueo
+                              <Crosshair className="w-3 h-3" />
+                              <span>{isCalibratingPulley ? 'Modo Clic Activo' : 'Calibrar Polea'}</span>
                             </button>
                           </div>
-                        </div>
-
-                        {/* Calibrate Pulley Toolbar */}
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] text-slate-400">
-                            Inspección estática de brazos de palanca
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setIsCalibratingPulley(prev => !prev)}
-                            className={`px-2 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1 transition ${
-                              isCalibratingPulley
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 animate-pulse'
-                                : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-                            }`}
-                            title="Haz clic sobre la polea en la foto para calcular el brazo de palanca real"
-                          >
-                            <Crosshair className="w-3 h-3" />
-                            <span>{isCalibratingPulley ? 'Modo Clic Activo' : 'Calibrar Polea'}</span>
-                          </button>
-                        </div>
-
-                        {/* Snapshot Viewer */}
-                        <SnapshotViewer
-                          stretchB64={analysisData.snapshot_stretch_b64}
-                          peakB64={analysisData.snapshot_peak_b64}
-                          jointsStretch={analysisData.joints_stretch}
-                          jointsPeak={analysisData.joints_peak}
-                          loadType={activeExercise.loadType}
-                          isUpperBody={isUpperBody}
-                          exerciseType={catalogMachine?.canonicalExerciseType || (activeExercise.exerciseType !== 'auto' ? activeExercise.exerciseType : '') || resolvedExercise || activeExercise.name}
-                          activeTab={activeSnapshotTab}
-                          isCalibrating={isCalibratingPulley}
-                          pulleyOrigin={proPulleyOrigin}
-                          onSetPulleyOrigin={setProPulleyOrigin}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
+                        )}
               </div>
             )}
             </>

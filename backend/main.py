@@ -664,9 +664,9 @@ def compute_vbt_and_rom_metrics(
         r1_conc = float(r1.get("concentric_sec", 1.0))
         last_conc = float(r_last_rep.get("concentric_sec", 1.0))
 
-        # Clamp velocity loss strictly to [0.0, 75.0] (never negative like -39%)
+        # Clamp velocity loss strictly to [0, 75] as single rounded integer source of truth
         raw_vel_loss = float(np.clip((1.0 - (v_last_norm / max(1e-6, v_best_norm))) * 100.0, 0.0, 75.0))
-        vel_loss = round(raw_vel_loss, 1)
+        vel_loss = int(round(raw_vel_loss))
 
         has_sustained_decel = False
         if N >= 3 and v_best_norm > 1e-4:
@@ -763,7 +763,7 @@ def compute_vbt_and_rom_metrics(
             "duration_sec": r_last.get("duration_sec", 0.0)
         },
         "rom_loss_pct": round(max(0.0, 100.0 - (last_rom / median_rom_px) * 100.0), 1),
-        "velocity_loss_pct": round(float(intensity_metrics.get("velocity_loss_pct", max(0.0, 100.0 - (last_vel / r1_vel) * 100.0))), 1)
+        "velocity_loss_pct": int(round(float(intensity_metrics.get("velocity_loss_pct", max(0.0, 100.0 - (last_vel / r1_vel) * 100.0)))))
     }
 
     return intensity_metrics, rep_comparison, estimated_1rm_kg
@@ -901,52 +901,46 @@ def generate_deterministic_clinical_audit(
     
     cues = []
     if len(repetitions_summary) > 0:
-        r1 = repetitions_summary[0]
+        # 1. Mejor Rep (highest concentric velocity)
+        best_r = max(repetitions_summary, key=lambda r: float(r.get("mean_concentric_vel", 0.0)))
+        best_idx = int(best_r.get("rep_number", best_r.get("rep_index", 1)))
         cues.append({
-            "rep_index": 1,
-            "timestamp_sec": round(float(r1.get("inflection_time", r1.get("start_time", 1.0))), 2),
+            "rep_index": best_idx,
+            "timestamp_sec": round(float(best_r.get("inflection_time", best_r.get("start_time", 1.0))), 2),
             "type": "positive",
-            "badge": "Control Óptimo",
-            "message": "Inflexión controlada y máxima profundidad alcanzada sin inercias.",
-            "technical_fix": "Mantén esa misma cadencia de frenado en todas las repeticiones.",
+            "badge": "Mejor Rep",
+            "message": f"Repetición #{best_idx} con máxima velocidad concéntrica y control de salida.",
+            "technical_fix": "Replica esta misma intención acelerativa desde el inicio de cada repetición.",
             "affected_joint": "shoulder" if is_upper else "hip"
         })
-        
-        for r in repetitions_summary[1:]:
-            idx = r.get("rep_number", r.get("rep_index", 2))
-            st_sec = r.get("sticking_point_sec")
-            if st_sec is not None:
-                cues.append({
-                    "rep_index": idx,
-                    "timestamp_sec": round(float(st_sec), 2),
-                    "type": "warning",
-                    "badge": "Sticking Point",
-                    "message": f"Desaceleración concéntrica notable en Repetición {idx}.",
-                    "technical_fix": "Aplica máxima intención acelerativa atravesando el punto de fricción.",
-                    "affected_joint": "elbow" if is_upper else "knee"
-                })
-        
-        r_last = repetitions_summary[-1]
-        v_loss_tmp = float(intensity_metrics.get("velocity_loss_pct", intensity_metrics.get("delta_v_rep", 0.0)))
-        rir_tmp, _, _, _, _, _ = calculate_vbt_rir_rpe(v_loss_tmp)
-        if total_reps >= 4 and rir_tmp < 3.0:
+
+        # 2. Punto Más Duro (at most ONE sticking point across the whole set)
+        sticking_cands = [r for r in repetitions_summary[1:] if r.get("sticking_point_sec") is not None]
+        if sticking_cands:
+            hardest_r = min(sticking_cands, key=lambda r: float(r.get("mean_concentric_vel", 999.0)))
+            h_idx = int(hardest_r.get("rep_number", hardest_r.get("rep_index", 2)))
+            cues.append({
+                "rep_index": h_idx,
+                "timestamp_sec": round(float(hardest_r["sticking_point_sec"]), 2),
+                "type": "warning",
+                "badge": "Punto Más Duro",
+                "message": f"Máxima desaceleración concéntrica en Repetición #{h_idx}.",
+                "technical_fix": "Aplica máxima intención acelerativa atravesando el punto de fricción.",
+                "affected_joint": "elbow" if is_upper else "knee"
+            })
+
+        # 3. Rep Final (terminal effort) when >= 2 reps
+        if total_reps >= 2:
+            r_last = repetitions_summary[-1]
+            v_loss_tmp = float(intensity_metrics.get("velocity_loss_pct", intensity_metrics.get("delta_v_rep", 0.0)))
+            rir_tmp, _, _, _, _, _ = calculate_vbt_rir_rpe(v_loss_tmp)
             cues.append({
                 "rep_index": total_reps,
                 "timestamp_sec": round(float(r_last.get("inflection_time", r_last.get("end_time", 5.0))), 2),
-                "type": "warning",
-                "badge": "Pérdida de ROM" if (rep_comparison and rep_comparison.get("rom_loss_pct", 0) > 12.0) else "Esfuerzo Terminal",
-                "message": f"Repetición terminal {total_reps}. Mayor tiempo bajo tensión bajo fatiga metabólica.",
-                "technical_fix": "No sacrifiques la posición escapular ni la neutralidad lumbar al fatigarte.",
-                "affected_joint": "elbow" if is_upper else "lumbar"
-            })
-        else:
-            cues.append({
-                "rep_index": total_reps,
-                "timestamp_sec": round(float(r_last.get("end_time", 5.0)), 2),
-                "type": "positive",
-                "badge": "Serie Completada",
-                "message": f"Serie de {total_reps} reps completada con cadencia controlada y estabilidad articular.",
-                "technical_fix": "Conserva la aceleración concéntrica continua en las próximas series.",
+                "type": "warning" if rir_tmp < 3.0 else "positive",
+                "badge": "Rep Final",
+                "message": f"Repetición final #{total_reps}. Mayor tiempo bajo tensión y fatiga acumulada.",
+                "technical_fix": "No sacrifiques la posición escapular ni el recorrido completo al fatigarte.",
                 "affected_joint": "elbow" if is_upper else "knee"
             })
     else:
@@ -959,6 +953,7 @@ def generate_deterministic_clinical_audit(
             "technical_fix": "Mantén control continuo de la trayectoria.",
             "affected_joint": "shoulder" if is_upper else "hip"
         })
+    cues = cues[:3]
     cues.sort(key=lambda x: x["timestamp_sec"])
     
     is_free_inclined_row = any(k in ex_lower for k in ["t_bar", "remo_punta", "barra_t", "barbell_row", "dumbbell_row", "remo_barra", "remo_mancuerna"]) or (("row" in ex_lower or "remo" in ex_lower) and not any(k in ex_lower for k in ["chest_supported", "apoyo", "pecho", "machine_row", "seated_row"]))
@@ -3407,26 +3402,37 @@ def process_kinematics(
                 debug_out=rep_debug_stats,
             )
 
-        # Automatic scalar fallback when person is present (>= 40%) but PCA-1 found < 2 reps
-        if len(pca_rep_windows) < 2 and person_present_ratio >= 0.40:
+        # Mandatory angular fallback when PCA-1 yields < 2 reps OR stretch/peak angle diff < 15 deg
+        # while primary joint angle has robust range (p95 - p5 >= 40 deg) and >= 2 cycles.
+        _primary_ang_arr = clean_el if is_upper_body else (
+            clean_kn if any(k in ex_combined for k in ("leg_extension", "seated_leg_curl", "leg_curl")) else clean_hp
+        )
+        _ang_seg = _primary_ang_arr[valid_start_idx : valid_end_idx + 1]
+        _ang_p95_p5 = float(np.percentile(_ang_seg, 95) - np.percentile(_ang_seg, 5)) if len(_ang_seg) >= 5 else 0.0
+        _pca_ang_diff_ok = False
+        if len(pca_rep_windows) >= 2:
+            _med_w = pca_rep_windows[len(pca_rep_windows) // 2]
+            _pca_ang_diff_ok = abs(float(_primary_ang_arr[_med_w[2]]) - float(_primary_ang_arr[_med_w[1]])) >= 15.0
+
+        if (len(pca_rep_windows) < 2 or (not _pca_ang_diff_ok and _ang_p95_p5 >= 40.0)) and person_present_ratio >= 0.40:
             fallback_cands: List[Tuple[str, np.ndarray, float]] = []
             if is_upper_body:
+                if np.ptp(clean_el[valid_start_idx : valid_end_idx + 1]) >= 20.0:
+                    fallback_cands.append(("fallback_angle", -clean_el if is_pattern_a else clean_el, 10.0))
                 wy = np.asarray(primary_joints["wrist"]["y"], dtype=np.float64)
                 sy = np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
                 fallback_cands.append(("fallback_y", -wy, 0.015))
                 fallback_cands.append(("fallback_y", -(wy - sy), 0.015))
-                if np.ptp(clean_el[valid_start_idx : valid_end_idx + 1]) >= 20.0:
-                    fallback_cands.append(("fallback_angle", -clean_el if is_pattern_a else clean_el, 10.0))
             elif any(k in ex_combined for k in ("leg_extension", "seated_leg_curl", "leg_curl")):
                 if np.ptp(clean_kn[valid_start_idx : valid_end_idx + 1]) >= 18.0:
                     fallback_cands.append(("fallback_angle", clean_kn, 10.0))
             else:
-                hy = np.asarray(primary_joints["hip"]["y"], dtype=np.float64)
-                fallback_cands.append(("fallback_y", -hy, 0.015))
                 if np.ptp(clean_hp[valid_start_idx : valid_end_idx + 1]) >= 18.0:
                     fallback_cands.append(("fallback_angle", clean_hp, 10.0))
+                hy = np.asarray(primary_joints["hip"]["y"], dtype=np.float64)
+                fallback_cands.append(("fallback_y", -hy, 0.015))
 
-            best_fb_wins = pca_rep_windows
+            best_fb_wins = pca_rep_windows if _pca_ang_diff_ok else []
             best_fb_sig = pca_smooth
             best_fb_scale = pca_p95_p5
             best_fb_src = rep_debug_stats["signal_source"]
@@ -3444,13 +3450,13 @@ def process_kinematics(
                     person_present_mask=person_present,
                     debug_out=fb_dbg,
                 )
-                if len(fb_wins) > len(best_fb_wins):
+                if len(fb_wins) > len(best_fb_wins) and (len(fb_wins) >= 2 or len(pca_rep_windows) < 2):
                     best_fb_wins = fb_wins
                     best_fb_sig = fb_sm
                     best_fb_scale = fb_scale
                     best_fb_src = fb_src
                     best_fb_dbg = fb_dbg
-            if len(best_fb_wins) > len(pca_rep_windows):
+            if len(best_fb_wins) >= 2 or len(best_fb_wins) > len(pca_rep_windows):
                 pca_rep_windows = best_fb_wins
                 pca_smooth = best_fb_sig
                 pca_p95_p5 = best_fb_scale
@@ -3463,6 +3469,8 @@ def process_kinematics(
     if is_pattern_b and len(pca_rep_windows) >= 1 and (np.ptp(clean_el[valid_start_idx : valid_end_idx + 1]) < 35.0 or len(pca_rep_windows) >= 2):
         push_rep_windows = pca_rep_windows
         valid_peaks = [w[1] for w in push_rep_windows]
+    elif is_pattern_a and len(pca_rep_windows) >= 2:
+        valid_peaks = [w[2] for w in pca_rep_windows]
     elif is_pattern_c and is_hip_thrust and len(pca_rep_windows) >= 2:
         valid_peaks = [w[2] for w in pca_rep_windows]
     elif is_pattern_c and not is_hip_thrust and len(pca_rep_windows) >= 2:
@@ -4403,6 +4411,13 @@ def process_kinematics(
         for cand_rep in rep_candidates:
             sf_t = max(0, int(cand_rep.get("start_frame", 0)))
             ef_t = min(n_frames - 1, int(cand_rep.get("end_frame", n_frames - 1)))
+            if is_pattern_a and np.ptp(clean_el[sf_t : ef_t + 1]) >= 25.0:
+                # For pulling (t_bar_row, seated_row, lat_pulldown): stretch = MAX elbow angle, peak = MIN elbow angle
+                cand_s = _nearest_present_in_range(sf_t + int(np.argmax(clean_el[sf_t : ef_t + 1])), sf_t, ef_t)
+                cand_p = _nearest_present_in_range(sf_t + int(np.argmin(clean_el[sf_t : ef_t + 1])), sf_t, ef_t)
+                if abs(float(clean_el[cand_s]) - float(clean_el[cand_p])) >= 25.0:
+                    selected_pair = (cand_s, cand_p)
+                    break
             cand_s = _nearest_present_in_range(
                 int(cand_rep.get("valley_idx", cand_rep.get("bottom_frame", sf_t))), sf_t, ef_t
             )
@@ -4541,27 +4556,46 @@ def process_kinematics(
                 {"from": "shoulder", "to": "elbow"},
                 {"from": "elbow", "to": "wrist", "label": f"Codo {el_deg:.0f}°"},
             ]
-            if is_seated_exercise and torso_deg > 35.0:
-                status = "caution"
-                notes.append(f"Inclinación de torso elevada ({torso_deg:.0f}°): evita compensar con impulso lumbar.")
-            elif torso_deg > 62.0:
-                status = "caution"
-                notes.append(f"Ángulo de torso muy horizontal ({torso_deg:.0f}°): vigila la estabilidad lumbar.")
-            else:
-                notes.append(f"Columna neutra y torso estable ({torso_deg:.0f}°).")
-
-            if not is_stretch_phase:
-                # En tracción (remo en T / remo sentado), evaluar ángulo recto (~90°) en contracción con margen 3/4 [45°-115°]
-                if 45.0 <= el_deg <= 115.0:
-                    notes.append(f"Ángulo de codo en contracción ({el_deg:.0f}°): cercano al ángulo recto (~90° con margen de perspectiva 3/4).")
-                elif el_deg > 115.0:
-                    status = "caution"
-                    notes.append(f"Recorrido corto en contracción (codo {el_deg:.0f}° > 115°): acerca más el codo hacia ~90° en el pico.")
+            _is_chest_supported_row = any(k in ex_lower for k in (
+                "t_bar", "remo_punta", "chest_supported", "seated_row", "row_machine", "maquina", "gironda"
+            ))
+            if _is_chest_supported_row:
+                # Chest-supported rows: never congratulate "torso estable"; evaluate elbow ROM & upper_back vs lats
+                if not is_stretch_phase:
+                    if 45.0 <= el_deg <= 115.0:
+                        notes.append(f"Recorrido de codo en contracción ({el_deg:.0f}°): cercano al ángulo recto (~90° con margen 3/4).")
+                    elif el_deg > 115.0:
+                        status = "caution"
+                        notes.append(f"Recorrido corto en contracción (codo {el_deg:.0f}° > 115°): acerca más el codo hacia ~90°.")
+                    else:
+                        status = "caution"
+                        notes.append(f"Flexión excesiva de codo ({el_deg:.0f}° < 45°): evita cerrar demasiado el antebrazo.")
+                    if is_upper_back_series:
+                        notes.append("Espalda Alta / Trapecio: mantén codos abiertos (~45–60°) y retracción escapular activa.")
+                    else:
+                        notes.append("Dorsal Ancho: dirige los codos pegados hacia la cadera.")
                 else:
-                    status = "caution"
-                    notes.append(f"Flexión excesiva de codo ({el_deg:.0f}° < 45°): evita cerrar demasiado el antebrazo para no sobrecargar el bíceps.")
+                    notes.append(f"Estiramiento completo de codo ({el_deg:.0f}°) permitiendo protracción escapular controlada.")
             else:
-                notes.append(f"Ángulo de codo ({el_deg:.0f}°) alineado con la línea de tracción.")
+                if is_seated_exercise and torso_deg > 35.0:
+                    status = "caution"
+                    notes.append(f"Inclinación de torso elevada ({torso_deg:.0f}°): evita compensar con impulso lumbar.")
+                elif torso_deg > 62.0:
+                    status = "caution"
+                    notes.append(f"Ángulo de torso muy horizontal ({torso_deg:.0f}°): vigila la estabilidad lumbar.")
+                else:
+                    notes.append(f"Columna neutra y torso estable ({torso_deg:.0f}°).")
+                if not is_stretch_phase:
+                    if 45.0 <= el_deg <= 115.0:
+                        notes.append(f"Ángulo de codo en contracción ({el_deg:.0f}°): cercano al ángulo recto (~90° con margen de perspectiva 3/4).")
+                    elif el_deg > 115.0:
+                        status = "caution"
+                        notes.append(f"Recorrido corto en contracción (codo {el_deg:.0f}° > 115°): acerca más el codo hacia ~90° en el pico.")
+                    else:
+                        status = "caution"
+                        notes.append(f"Flexión excesiva de codo ({el_deg:.0f}° < 45°): evita cerrar demasiado el antebrazo para no sobrecargar el bíceps.")
+                else:
+                    notes.append(f"Ángulo de codo ({el_deg:.0f}°) alineado con la línea de tracción.")
         else:
             angles_dict = {"knee_deg": kn_deg, "hip_deg": hp_deg}
             overlays = [
@@ -5528,8 +5562,8 @@ def process_kinematics(
         "alignment_frames": alignment_frames,
         "radiography": radiography_payload,
         "_render_snapshots_s": render_snapshots_s,
-        "timeline_cues": [] if is_insufficient else (vlm_result.get("timeline_cues", []) if vlm_result else []),
-        "key_moments": [] if is_insufficient else (vlm_result.get("timeline_cues", []) if vlm_result else []),
+        "timeline_cues": [] if is_insufficient else ((vlm_result.get("timeline_cues", [])[:3]) if vlm_result else []),
+        "key_moments": [] if is_insufficient else ((vlm_result.get("timeline_cues", [])[:3]) if vlm_result else []),
         "alignment_and_discomfort": vlm_result.get("alignment_and_discomfort") if vlm_result else None,
         "stimulus_and_specificity": vlm_result.get("stimulus_and_specificity") if vlm_result else None,
         "intensity_audit": vlm_result.get("intensity_audit") if vlm_result else None,

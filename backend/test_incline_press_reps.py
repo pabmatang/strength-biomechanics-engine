@@ -1780,6 +1780,84 @@ def test_3_4_lateral_incline_press_tilted_shoulders_asym_wrists_not_frontal():
         assert af["status"] != "caution" or "Agarre estrecho" not in af.get("clinical_note", "")
 
 
+def test_t_bar_row_3_4_pca_fails_activates_fallback_angle_6_reps_and_max3_cues():
+    """
+    Bloque 4.1 & 4.2: t_bar_row in 3/4 where wrist 2D translation is foreshortened
+    while elbow_angle oscillates 61° <-> 160° in 6 cycles ->
+    must activate signal_source == 'fallback_angle', return total_reps == 6,
+    stretch_angle >= 145°, peak_angle <= 75°, single integer velocity_loss_pct,
+    and key_moments <= 3 (max 1 Punto Más Duro).
+    """
+    fps = 15.0
+    n_frames = int(20.0 * fps)
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    boxes = []
+    # 6 cycles of elbow_angle 160 -> 61 -> 160 while wrist stays nearly stationary in 2D
+    # (elbow moves backward/upward, rotating forearm so elbow_angle changes ~99 deg)
+    for f in range(n_frames):
+        t = timestamps[f]
+        if 1.0 <= t <= 19.0:
+            ph = ((t - 1.0) % 3.0) / 3.0
+            u = 0.5 - 0.5 * math.cos(2.0 * math.pi * ph)  # 0 at stretch (160°), 1 at contraction (61°)
+        else:
+            u = 0.0
+        el_deg = 160.0 - 99.0 * u
+        sh_x, sh_y = 0.42, 0.40
+        # Keep wrist fixed in 2D (PCA-1 on wrist fails / gives 0-1 rep), move elbow to create exact angle
+        wr_x, wr_y = 0.56, 0.56
+        # Solve elbow position at distance L_arm=0.14 from shoulder and forearm towards wrist
+        L_u = 0.14
+        # Angle of shoulder->wrist is ~45 deg; place elbow offset perpendicular by sin((180-el_deg)/2)
+        bend_rad = math.radians(max(10.0, 180.0 - el_deg) * 0.5)
+        mid_x, mid_y = 0.5 * (sh_x + wr_x), 0.5 * (sh_y + wr_y)
+        ux, uy = (wr_x - sh_x), (wr_y - sh_y)
+        norm_sw = math.hypot(ux, uy)
+        px, py = -uy / norm_sw, ux / norm_sw
+        el_offset = (0.5 * norm_sw) * math.tan(bend_rad)
+        el_x = mid_x + el_offset * px
+        el_y = mid_y + el_offset * py
+
+        boxes.append({"cx": 0.48, "cy": 0.52, "bw": 0.34, "bh": 0.48, "conf": 0.88})
+        frames_keypoints.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.92},
+            "left_elbow": {"x": el_x, "y": el_y, "score": 0.92},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.34, "y": 0.62, "score": 0.85},
+            "left_knee": {"x": 0.38, "y": 0.80, "score": 0.80},
+            "left_ankle": {"x": 0.38, "y": 0.92, "score": 0.80},
+            "left_ear": {"x": 0.44, "y": 0.32, "score": 0.85},
+            "right_shoulder": {"x": sh_x + 0.04, "y": sh_y + 0.01, "score": 0.30},
+            "right_elbow": {"x": el_x + 0.04, "y": el_y + 0.01, "score": 0.30},
+            "right_wrist": {"x": wr_x + 0.02, "y": wr_y, "score": 0.30},
+            "right_hip": {"x": 0.36, "y": 0.62, "score": 0.25},
+            "right_knee": {"x": 0.40, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.40, "y": 0.92, "score": 0.25},
+            "right_ear": {"x": 0.46, "y": 0.32, "score": 0.30},
+            "nose": {"x": 0.45, "y": 0.34, "score": 0.85},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="t_bar_row",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["rep_debug"]["signal_source"] == "fallback_angle", f"Expected fallback_angle, got {res['rep_debug']}"
+    assert res["total_reps"] == 6, f"Expected 6 reps, got {res['total_reps']}"
+    af = res["alignment_frames"]
+    assert len(af) == 2
+    assert af[0]["metrics"]["elbow_deg"] >= 145.0
+    assert af[1]["metrics"]["elbow_deg"] <= 75.0
+    assert isinstance(res["intensity_metrics"]["velocity_loss_pct"], int)
+    assert res["intensity_metrics"]["velocity_loss_pct"] == res["rep_comparison"]["velocity_loss_pct"]
+    assert len(res.get("key_moments", [])) <= 3
+    assert sum(1 for c in res.get("key_moments", []) if c.get("badge") in ("Punto Más Duro", "Sticking Point")) <= 1
+
+
 def test_standing_up_outlier_end_of_clip_preserves_5_reps():
     """
     5 clean reps followed by a 3x-amplitude standing-up outlier at the end of the clip:
@@ -2395,6 +2473,84 @@ def test_3_4_lateral_incline_press_tilted_shoulders_asym_wrists_not_frontal():
         assert "grip_ratio" not in af["metrics"]
         assert "forearm_inward" not in af["metrics"]
         assert af["status"] != "caution" or "Agarre estrecho" not in af.get("clinical_note", "")
+
+
+def test_t_bar_row_3_4_pca_fails_activates_fallback_angle_6_reps_and_max3_cues():
+    """
+    Bloque 4.1 & 4.2: t_bar_row in 3/4 where wrist 2D translation is foreshortened
+    while elbow_angle oscillates 61° <-> 160° in 6 cycles ->
+    must activate signal_source == 'fallback_angle', return total_reps == 6,
+    stretch_angle >= 145°, peak_angle <= 75°, single integer velocity_loss_pct,
+    and key_moments <= 3 (max 1 Punto Más Duro).
+    """
+    fps = 15.0
+    n_frames = int(20.0 * fps)
+    timestamps = [f / fps for f in range(n_frames)]
+    frames_keypoints = []
+    boxes = []
+    # 6 cycles of elbow_angle 160 -> 61 -> 160 while wrist stays nearly stationary in 2D
+    # (elbow moves backward/upward, rotating forearm so elbow_angle changes ~99 deg)
+    for f in range(n_frames):
+        t = timestamps[f]
+        if 1.0 <= t <= 19.0:
+            ph = ((t - 1.0) % 3.0) / 3.0
+            u = 0.5 - 0.5 * math.cos(2.0 * math.pi * ph)  # 0 at stretch (160°), 1 at contraction (61°)
+        else:
+            u = 0.0
+        el_deg = 160.0 - 99.0 * u
+        sh_x, sh_y = 0.42, 0.40
+        # Keep wrist fixed in 2D (PCA-1 on wrist fails / gives 0-1 rep), move elbow to create exact angle
+        wr_x, wr_y = 0.56, 0.56
+        # Solve elbow position at distance L_arm=0.14 from shoulder and forearm towards wrist
+        L_u = 0.14
+        # Angle of shoulder->wrist is ~45 deg; place elbow offset perpendicular by sin((180-el_deg)/2)
+        bend_rad = math.radians(max(10.0, 180.0 - el_deg) * 0.5)
+        mid_x, mid_y = 0.5 * (sh_x + wr_x), 0.5 * (sh_y + wr_y)
+        ux, uy = (wr_x - sh_x), (wr_y - sh_y)
+        norm_sw = math.hypot(ux, uy)
+        px, py = -uy / norm_sw, ux / norm_sw
+        el_offset = (0.5 * norm_sw) * math.tan(bend_rad)
+        el_x = mid_x + el_offset * px
+        el_y = mid_y + el_offset * py
+
+        boxes.append({"cx": 0.48, "cy": 0.52, "bw": 0.34, "bh": 0.48, "conf": 0.88})
+        frames_keypoints.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.92},
+            "left_elbow": {"x": el_x, "y": el_y, "score": 0.92},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.34, "y": 0.62, "score": 0.85},
+            "left_knee": {"x": 0.38, "y": 0.80, "score": 0.80},
+            "left_ankle": {"x": 0.38, "y": 0.92, "score": 0.80},
+            "left_ear": {"x": 0.44, "y": 0.32, "score": 0.85},
+            "right_shoulder": {"x": sh_x + 0.04, "y": sh_y + 0.01, "score": 0.30},
+            "right_elbow": {"x": el_x + 0.04, "y": el_y + 0.01, "score": 0.30},
+            "right_wrist": {"x": wr_x + 0.02, "y": wr_y, "score": 0.30},
+            "right_hip": {"x": 0.36, "y": 0.62, "score": 0.25},
+            "right_knee": {"x": 0.40, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.40, "y": 0.92, "score": 0.25},
+            "right_ear": {"x": 0.46, "y": 0.32, "score": 0.30},
+            "nose": {"x": 0.45, "y": 0.34, "score": 0.85},
+        })
+
+    res = process_kinematics(
+        raw_keypoints=frames_keypoints,
+        timestamps=timestamps,
+        exercise_type="t_bar_row",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["rep_debug"]["signal_source"] == "fallback_angle", f"Expected fallback_angle, got {res['rep_debug']}"
+    assert res["total_reps"] == 6, f"Expected 6 reps, got {res['total_reps']}"
+    af = res["alignment_frames"]
+    assert len(af) == 2
+    assert af[0]["metrics"]["elbow_deg"] >= 145.0
+    assert af[1]["metrics"]["elbow_deg"] <= 75.0
+    assert isinstance(res["intensity_metrics"]["velocity_loss_pct"], int)
+    assert res["intensity_metrics"]["velocity_loss_pct"] == res["rep_comparison"]["velocity_loss_pct"]
+    assert len(res.get("key_moments", [])) <= 3
+    assert sum(1 for c in res.get("key_moments", []) if c.get("badge") in ("Punto Más Duro", "Sticking Point")) <= 1
 
 
 if __name__ == "__main__":
