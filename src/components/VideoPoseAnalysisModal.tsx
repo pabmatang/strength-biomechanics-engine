@@ -3285,34 +3285,37 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 );
                 return (
                 <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5 pointer-events-none z-10 max-w-[90%]">
-                  <span className="px-2 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 text-cyan-300 text-[10px] font-mono font-bold shadow-md">
-                    {analysisData && analysisData.total_reps > 0 && currentFrame && currentFrame.rep_number > 0
-                      ? `REP #${currentFrame.rep_number}`
-                      : isPostSet
-                      ? 'SERIE COMPLETADA'
-                      : 'PREPARACIÓN'}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold shadow-md">
-                    {isPostSet && (!currentFrame?.phase || currentFrame.phase === 'IDLE')
-                      ? `${analysisData?.total_reps ?? 0} REPS`
-                      : (currentFrame?.phase || 'IDLE')}
-                  </span>
-                  {activeView === 'intensity' ? (
-                    currentFrame && currentFrame.rep_number > 0 ? (
-                      <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 text-cyan-200 text-[10px] font-mono font-bold shadow-md">
-                        {(() => {
-                          const loss = Math.round(analysisData?.intensity_metrics?.velocity_loss_pct ?? 0);
-                          const relVelPct = Math.max(0, Math.min(100, 100 - Math.max(0, loss)));
-                          return `Rep #${currentFrame.rep_number} · ${relVelPct}% vel.`;
-                        })()}
-                      </span>
-                    ) : null
-                  ) : (
-                    <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-blue-500/40 text-blue-200 text-[10px] font-mono font-bold shadow-md">
-                      {isUpperBody
-                        ? `Codo: ${Math.round(currentFrame?.angles?.elbow ?? 90)}° · Hombro: ${Math.round(currentFrame?.angles?.shoulder ?? 45)}°`
-                        : `Cadera: ${Math.round(currentFrame?.angles?.hip ?? 120)}° · Rodilla: ${Math.round(currentFrame?.angles?.knee ?? 90)}°`}
+                  {activeView === 'intensity' && analysisData && analysisData.total_reps > 0 && currentFrame && currentFrame.rep_number > 0 ? (
+                    <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 text-cyan-200 text-[10px] font-mono font-bold shadow-md">
+                      {(() => {
+                        const loss = Math.round(analysisData?.intensity_metrics?.velocity_loss_pct ?? 0);
+                        const relVelPct = Math.max(0, Math.min(100, 100 - Math.max(0, loss)));
+                        const phaseLabel = currentFrame.phase || 'CONCENTRIC';
+                        return `REP #${currentFrame.rep_number} · ${phaseLabel} · ${relVelPct}% vel.`;
+                      })()}
                     </span>
+                  ) : (
+                    <>
+                      <span className="px-2 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 text-cyan-300 text-[10px] font-mono font-bold shadow-md">
+                        {analysisData && analysisData.total_reps > 0 && currentFrame && currentFrame.rep_number > 0
+                          ? `REP #${currentFrame.rep_number}`
+                          : isPostSet
+                          ? 'SERIE COMPLETADA'
+                          : 'PREPARACIÓN'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-emerald-500/40 text-emerald-300 text-[10px] font-mono font-bold shadow-md">
+                        {isPostSet && (!currentFrame?.phase || currentFrame.phase === 'IDLE')
+                          ? `${analysisData?.total_reps ?? 0} REPS`
+                          : (currentFrame?.phase || 'IDLE')}
+                      </span>
+                      {activeView === 'technique' && (
+                        <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-blue-500/40 text-blue-200 text-[10px] font-mono font-bold shadow-md">
+                          {isUpperBody
+                            ? `Codo: ${Math.round(currentFrame?.angles?.elbow ?? 90)}° · Hombro: ${Math.round(currentFrame?.angles?.shoulder ?? 45)}°`
+                            : `Cadera: ${Math.round(currentFrame?.angles?.hip ?? 120)}° · Rodilla: ${Math.round(currentFrame?.angles?.knee ?? 90)}°`}
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
                 );
@@ -4456,13 +4459,15 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               <span className="font-bold text-cyan-300">
                                 {activeProfile.curveLabel || activeProfile.peakZone}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => setShowMachineClassifierModal(true)}
-                                className="text-[10px] text-slate-400 hover:text-cyan-300 underline"
-                              >
-                                + Clasificar no listada
-                              </button>
+                              {isSuperUser && (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowMachineClassifierModal(true)}
+                                  className="text-[10px] text-slate-400 hover:text-cyan-300 underline"
+                                >
+                                  + Clasificar no listada
+                                </button>
+                              )}
                             </div>
                             <p className="text-[10px] text-slate-400 leading-snug">
                               {activeProfile.resistanceCurveDescription}
@@ -4572,8 +4577,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
             </>
             )}
 
-            {/* Repetitions Breakdown Accordion */}
-            {analysisData && analysisData.analysis_quality !== 'insufficient' && analysisData.repetitions_summary.length > 0 && (
+            {/* Repetitions Breakdown Accordion (Intensidad tab only) */}
+            {activeView === 'intensity' && analysisData && analysisData.analysis_quality !== 'insufficient' && analysisData.repetitions_summary.length > 0 && (
               <div className="rounded-2xl bg-slate-900/60 border border-slate-800 overflow-hidden">
                 <button
                   type="button"

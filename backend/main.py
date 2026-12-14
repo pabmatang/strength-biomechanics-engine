@@ -1118,7 +1118,7 @@ def generate_deterministic_clinical_audit(
         t_profile = "Pico en Estiramiento"
         tips = [
             "Reduce ligeramente la flexión de rodilla para desplazar más tensión a isquios y glúteo.",
-            "Mantén la mancuerna pegada a la espinilla para minimizar fatiga lumbar."
+            "Mantén la carga (barra o mancuernas) pegada a las piernas para minimizar la fatiga lumbar."
         ]
     elif "squat" in ex_lower or "leg_press" in ex_lower or "hack" in ex_lower or "bulgarian" in ex_lower:
         limiting = {
@@ -2740,6 +2740,9 @@ def process_kinematics(
     is_pattern_b = is_upper_body and not is_pattern_a
     is_pattern_c = not is_upper_body
     is_hip_thrust = (not is_upper_body) and any(k in ex_combined for k in ["hip_thrust", "kas_glute", "glute_bridge", "bridge", "thrust", "kas"])
+    is_standing_hip_hinge = (not is_upper_body) and (not is_hip_thrust) and any(
+        k in ex_combined for k in ["rdl", "romanian", "deadlift", "peso_muerto", "back_extension", "hyperextension"]
+    )
 
     vl = vlm_result.get("visual_landmarks", {}) if vlm_result else {}
     vlm_hands_above = bool(
@@ -3391,34 +3394,76 @@ def process_kinematics(
         "rejected_rep_reasons": [],
     }
     if (valid_end_idx - valid_start_idx + 1) >= 7:
-        eff_x, eff_y = select_end_effector(
-            all_smoothed=all_smoothed,
-            primary_joints=primary_joints,
-            is_upper_body=is_upper_body,
-            ex_combined=ex_combined,
-            valid_start=valid_start_idx,
-            valid_end=valid_end_idx,
-        )
-        pca_smooth = compute_pca1_signal(
-            eff_x=eff_x,
-            eff_y=eff_y,
-            valid_start=valid_start_idx,
-            valid_end=valid_end_idx,
-            effective_fps=eff_fps,
-            is_pattern_a=is_pattern_a,
-            clean_primary_angle=clean_el if is_pattern_a else clean_primary,
-            person_present_mask=person_present,
-        )
-        if pca_smooth is not None:
-            pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
-                pca_smooth=pca_smooth,
-                timestamps=timestamps,
+        if is_standing_hip_hinge:
+            _hp_hinge = scipy.signal.medfilt(clean_hp, kernel_size=5) if len(clean_hp) >= 5 else clean_hp
+            _hp_hinge_range = float(np.ptp(_hp_hinge[valid_start_idx : valid_end_idx + 1]))
+            if _hp_hinge_range >= 18.0:
+                pca_smooth = smooth_1d_savgol(_hp_hinge, eff_fps, valid_start_idx, valid_end_idx, person_present_mask=person_present)
+                rep_debug_stats["signal_source"] = "hip_angle_hinge"
+                pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
+                    pca_smooth=pca_smooth,
+                    timestamps=timestamps,
+                    valid_start=valid_start_idx,
+                    valid_end=valid_end_idx,
+                    effective_fps=eff_fps,
+                    min_amp_floor=10.0,
+                    person_present_mask=person_present,
+                    debug_out=rep_debug_stats,
+                )
+            if len(pca_rep_windows) < 2:
+                # Fallback to -shoulder_y / -wrist_y when plates occlude hip
+                _sy_h = np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
+                _wy_h = np.asarray(primary_joints["wrist"]["y"], dtype=np.float64)
+                for _fb_name, _fb_arr in (("hinge_fallback_shoulder_y", -_sy_h), ("hinge_fallback_wrist_y", -_wy_h)):
+                    _fb_sm_h = smooth_1d_savgol(_fb_arr, eff_fps, valid_start_idx, valid_end_idx, person_present_mask=person_present)
+                    _fb_dbg_h: Dict[str, Any] = {}
+                    _fb_w_h, _fb_sc_h = count_reps_sliding_window(
+                        pca_smooth=_fb_sm_h,
+                        timestamps=timestamps,
+                        valid_start=valid_start_idx,
+                        valid_end=valid_end_idx,
+                        effective_fps=eff_fps,
+                        min_amp_floor=0.015,
+                        person_present_mask=person_present,
+                        debug_out=_fb_dbg_h,
+                    )
+                    if len(_fb_w_h) > len(pca_rep_windows):
+                        pca_rep_windows = _fb_w_h
+                        pca_smooth = _fb_sm_h
+                        pca_p95_p5 = _fb_sc_h
+                        rep_debug_stats["signal_source"] = _fb_name
+                        for k_dbg in ("signal_ptp_raw", "raw_peaks_count", "raw_valleys_count", "peak_times_s", "valley_times_s", "rejected_rep_reasons"):
+                            if k_dbg in _fb_dbg_h:
+                                rep_debug_stats[k_dbg] = _fb_dbg_h[k_dbg]
+        else:
+            eff_x, eff_y = select_end_effector(
+                all_smoothed=all_smoothed,
+                primary_joints=primary_joints,
+                is_upper_body=is_upper_body,
+                ex_combined=ex_combined,
+                valid_start=valid_start_idx,
+                valid_end=valid_end_idx,
+            )
+            pca_smooth = compute_pca1_signal(
+                eff_x=eff_x,
+                eff_y=eff_y,
                 valid_start=valid_start_idx,
                 valid_end=valid_end_idx,
                 effective_fps=eff_fps,
+                is_pattern_a=is_pattern_a,
+                clean_primary_angle=clean_el if is_pattern_a else clean_primary,
                 person_present_mask=person_present,
-                debug_out=rep_debug_stats,
             )
+            if pca_smooth is not None:
+                pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
+                    pca_smooth=pca_smooth,
+                    timestamps=timestamps,
+                    valid_start=valid_start_idx,
+                    valid_end=valid_end_idx,
+                    effective_fps=eff_fps,
+                    person_present_mask=person_present,
+                    debug_out=rep_debug_stats,
+                )
 
         # Mandatory angular fallback when PCA-1 yields < 2 reps OR stretch/peak angle diff < 15 deg
         # while primary joint angle has robust range (p95 - p5 >= 40 deg) and >= 2 cycles.
@@ -3432,7 +3477,7 @@ def process_kinematics(
             _med_w = pca_rep_windows[len(pca_rep_windows) // 2]
             _pca_ang_diff_ok = abs(float(_primary_ang_arr[_med_w[2]]) - float(_primary_ang_arr[_med_w[1]])) >= 15.0
 
-        if (len(pca_rep_windows) < 2 or (not _pca_ang_diff_ok and _ang_p95_p5 >= 40.0)) and person_present_ratio >= 0.40:
+        if (not is_standing_hip_hinge) and (len(pca_rep_windows) < 2 or (not _pca_ang_diff_ok and _ang_p95_p5 >= 40.0)) and person_present_ratio >= 0.40:
             fallback_cands: List[Tuple[str, np.ndarray, float]] = []
             if is_upper_body:
                 _el_med = scipy.signal.medfilt(clean_el, kernel_size=5) if len(clean_el) >= 5 else clean_el
@@ -4422,6 +4467,11 @@ def process_kinematics(
             lx = float(primary_joints["wrist"]["x"][f_idx])
             d1 = abs(float(primary_joints["shoulder"]["x"][f_idx]) - lx)
             d2 = abs(float(primary_joints["elbow"]["x"][f_idx]) - lx)
+        elif is_standing_hip_hinge:
+            wr_vis = float(primary_joints["wrist"]["score"][f_idx]) if "wrist" in primary_joints else 0.0
+            lx = float(primary_joints["wrist"]["x"][f_idx]) if wr_vis >= 0.45 else float(primary_joints["shoulder"]["x"][f_idx])
+            d1 = abs(float(primary_joints["hip"]["x"][f_idx]) - lx)
+            d2 = abs(float(primary_joints["knee"]["x"][f_idx]) - lx)
         else:
             lx = float(primary_joints["ankle"]["x"][f_idx])
             d1 = abs(float(primary_joints["hip"]["x"][f_idx]) - lx)
@@ -4434,11 +4484,25 @@ def process_kinematics(
     f_stretch, f_peak = 0, max(0, n_frames - 1)
     if not is_insufficient and total_reps >= 1:
         med_idx = len(repetitions_summary) // 2
-        rep_candidates = [repetitions_summary[med_idx]] + list(repetitions_summary)
+        rep_candidates = [repetitions_summary[med_idx]] + [r for idx_r, r in enumerate(repetitions_summary) if idx_r != med_idx]
         selected_pair = None
         for cand_rep in rep_candidates:
             sf_t = max(0, int(cand_rep.get("start_frame", 0)))
             ef_t = min(n_frames - 1, int(cand_rep.get("end_frame", n_frames - 1)))
+            if is_standing_hip_hinge:
+                cand_s = _nearest_present_in_range(sf_t + int(np.argmin(clean_hp[sf_t : ef_t + 1])), sf_t, ef_t)
+                cand_p = _nearest_present_in_range(sf_t + int(np.argmax(clean_hp[sf_t : ef_t + 1])), sf_t, ef_t)
+                if float(clean_hp[cand_p]) < float(clean_hp[cand_s]):
+                    cand_s, cand_p = cand_p, cand_s
+                if float(clean_hp[cand_p]) - float(clean_hp[cand_s]) < 30.0:
+                    post_end = min(n_frames - 1, ef_t + int(round(1.5 * eff_fps_dyn))) if "eff_fps_dyn" in locals() else min(n_frames - 1, ef_t + 22)
+                    if post_end > cand_s:
+                        cand_p2 = _nearest_present_in_range(cand_s + int(np.argmax(clean_hp[cand_s : post_end + 1])), cand_s, post_end)
+                        if float(clean_hp[cand_p2]) > float(clean_hp[cand_p]):
+                            cand_p = cand_p2
+                if float(clean_hp[cand_p]) >= float(clean_hp[cand_s]) + 30.0 and float(clean_hp[cand_p]) > float(clean_hp[cand_s]):
+                    selected_pair = (cand_s, cand_p)
+                    break
             if is_pattern_a and np.ptp(clean_el[sf_t : ef_t + 1]) >= 25.0:
                 # For pulling (t_bar_row, seated_row, lat_pulldown): stretch = MAX elbow angle, peak = MIN elbow angle
                 cand_s = _nearest_present_in_range(sf_t + int(np.argmax(clean_el[sf_t : ef_t + 1])), sf_t, ef_t)
@@ -4476,6 +4540,8 @@ def process_kinematics(
 
     f_stretch = max(0, min(n_frames - 1, f_stretch))
     f_peak = max(0, min(n_frames - 1, f_peak))
+    if is_standing_hip_hinge and float(clean_hp[f_peak]) < float(clean_hp[f_stretch]):
+        f_stretch, f_peak = f_peak, f_stretch
 
     t_render_start = time.time()
     if is_insufficient:
@@ -5436,7 +5502,14 @@ def process_kinematics(
     if vlm_result and isinstance(vlm_result.get("timeline_cues"), list):
         ts_arr = np.asarray(timestamps, dtype=np.float64) if timestamps else np.zeros(n_frames, dtype=np.float64)
         crit_joint = "elbow" if is_upper_body else ("hip" if (is_hip_thrust or any(k in ex_lower for k in ("rdl", "deadlift", "back_extension", "glute"))) else "knee")
+        _rep_vels_chart = intensity_metrics.get("rep_velocities") or []
+        _best_chart_rep_idx = (int(np.argmax(_rep_vels_chart)) + 1) if len(_rep_vels_chart) > 0 and len(repetitions_summary) >= len(_rep_vels_chart) else None
         for _cue in vlm_result["timeline_cues"]:
+            if _cue.get("badge") == "Mejor Rep" and _best_chart_rep_idx is not None:
+                _best_rep_obj = repetitions_summary[_best_chart_rep_idx - 1]
+                _cue["rep_index"] = _best_chart_rep_idx
+                _cue["timestamp_sec"] = round(float(_best_rep_obj.get("inflection_time", _best_rep_obj.get("start_time", 1.0))), 2)
+                _cue["message"] = f"Repetición #{_best_chart_rep_idx} con máxima velocidad concéntrica y control de salida."
             try:
                 _ct = float(_cue.get("timestamp_sec", 0.0))
                 if clip_duration > 0.0 and (_ct < 0.0 or _ct > clip_duration):

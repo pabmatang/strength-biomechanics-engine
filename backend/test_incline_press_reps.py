@@ -2786,6 +2786,100 @@ def test_clean_alignment_frames_and_consistent_vbt_and_primary_muscle():
     assert "codos hacia la cadera" not in all_cue_text.lower()
 
 
+def test_rdl_standing_start_8_cycles_173_to_68_fatigue_and_lever_split():
+    """
+    Bloque 1 & 3 RDL regression:
+    - Starts standing at 0:00 (hip_angle = 173 deg)
+    - 8 cycles 173° <-> 68° where concentric slows from 1.1s (R1-R2) to 2.6s (R8), while hip_y barely moves
+    - Must yield total_reps == 8, stretch <= 80° (never 173° or 0:00), peak >= 155° (never 68°)
+    - velocity_loss_pct >= 40%, exact_rir <= 1.0
+    - radiography stretch_lever_pct != peak_lever_pct (never duplicated 66%/34%)
+    - Mejor Rep rep_index == argmax(rep_velocities) + 1
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    # Build 8 cycles: standing 10 frames, then 8 reps with progressive concentric slowdown
+    angles = [173.0] * 10
+    conc_durs_s = [1.1, 1.1, 1.3, 1.5, 1.7, 2.0, 2.3, 2.6]
+    ecc_frames = 20  # ~1.33s eccentric
+    for c_s in conc_durs_s:
+        c_frames = int(round(c_s * fps))
+        for k in range(ecc_frames):
+            angles.append(173.0 - (173.0 - 68.0) * (k / max(1, ecc_frames - 1)))
+        for k in range(c_frames):
+            angles.append(68.0 + (173.0 - 68.0) * (k / max(1, c_frames - 1)))
+    angles.extend([173.0] * 10)
+
+    n_frames = len(angles)
+    timestamps = [f * dt for f in range(n_frames)]
+    kps = []
+    boxes = []
+    for f in range(n_frames):
+        ang = float(angles[f])
+        # Real RDL geometry: hips push back as torso hinges forward; bar/wrist stays over midfoot/knee
+        rad = math.radians(max(0.0, 180.0 - ang))
+        kn_x, kn_y = 0.46, 0.75
+        ak_x, ak_y = 0.48, 0.94
+        hp_x = 0.46 + 0.12 * math.sin(rad)
+        hp_y = 0.55
+        sh_x = hp_x - 0.24 * math.sin(rad)
+        sh_y = hp_y - 0.24 * math.cos(rad)
+        wr_x = 0.46  # bar stays close to legs/shins
+        wr_y = sh_y + 0.26
+        kps.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.92},
+            "left_elbow": {"x": wr_x, "y": sh_y + 0.13, "score": 0.90},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.90},
+            "left_hip": {"x": hp_x, "y": hp_y, "score": 0.90},
+            "left_knee": {"x": kn_x, "y": kn_y, "score": 0.92},
+            "left_ankle": {"x": ak_x, "y": ak_y, "score": 0.90},
+            "left_ear": {"x": sh_x - 0.03, "y": sh_y - 0.06, "score": 0.88},
+            "right_shoulder": {"x": sh_x + 0.01, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": wr_x + 0.01, "y": sh_y + 0.13, "score": 0.25},
+            "right_wrist": {"x": wr_x + 0.01, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": hp_x + 0.01, "y": hp_y, "score": 0.25},
+            "right_knee": {"x": kn_x + 0.01, "y": kn_y, "score": 0.25},
+            "right_ankle": {"x": ak_x + 0.01, "y": ak_y, "score": 0.25},
+            "right_ear": {"x": sh_x - 0.02, "y": sh_y - 0.06, "score": 0.25},
+            "nose": {"x": sh_x - 0.02, "y": sh_y - 0.05, "score": 0.85},
+        })
+        boxes.append({"x1": 0.20, "y1": 0.20, "x2": 0.70, "y2": 0.95, "conf": 0.88})
+
+    res = process_kinematics(
+        raw_keypoints=kps,
+        timestamps=timestamps,
+        exercise_type="romanian_deadlift",
+        exercise_name="Peso Muerto Rumano",
+        target_muscle="Isquiosurales",
+        load_type="free_weight",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] == 8, f"Expected 8 RDL reps, got {res['total_reps']}"
+    af = res["alignment_frames"]
+    assert len(af) == 2
+    assert af[0]["timestamp_sec"] > 1.0, f"Stretch frame leaked to 0:00: {af[0]['timestamp_sec']}"
+    assert af[0]["metrics"]["hip_deg"] <= 80.0, f"Expected stretch hip_deg <= 80, got {af[0]['metrics']}"
+    assert af[1]["metrics"]["hip_deg"] >= 155.0, f"Expected peak hip_deg >= 155, got {af[1]['metrics']}"
+
+    im = res["intensity_metrics"]
+    assert im["velocity_loss_pct"] >= 40, f"Expected velocity_loss_pct >= 40%, got {im['velocity_loss_pct']}"
+    assert im["exact_rir"] <= 1.0, f"Expected RIR <= 1, got {im['exact_rir']}"
+
+    rad = res["radiography"]
+    assert rad["stretch_lever_pct"]["primary_pct"] != rad["peak_lever_pct"]["primary_pct"], (
+        f"Lever pct duplicated between stretch and peak: {rad}"
+    )
+    assert rad["stretch_lever_pct"]["primary_pct"] >= 70.0
+
+    best_cues = [c for c in res.get("timeline_cues", []) if c.get("badge") == "Mejor Rep"]
+    assert len(best_cues) == 1
+    expected_best_rep = int(np.argmax(im["rep_velocities"])) + 1
+    assert best_cues[0]["rep_index"] == expected_best_rep
+
+
 if __name__ == "__main__":
     test_incline_press_2_reps_in_13s()
     test_incline_press_4_reps_elbow_angle_55_to_150()

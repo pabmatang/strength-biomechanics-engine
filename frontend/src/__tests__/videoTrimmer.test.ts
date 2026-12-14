@@ -159,4 +159,18 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(modalSrc).toContain('Estímulo y Volumen');
     expect(modalSrc).toContain('Sin reps suficientes para estimar VBT (usando tu RIR percibido)');
   });
+
+  it('keeps Brazo de Momento and Hitos Clave collapsed by default, Desglose only in Intensidad, and single-rep HUD', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const modalSrc = fs.readFileSync(
+      path.resolve(__dirname, '../components/VideoPoseAnalysisModal.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).toContain('const [accAlignmentOpen, setAccAlignmentOpen] = useState<boolean>(true);');
+    expect(modalSrc).toContain('const [accMomentOpen, setAccMomentOpen] = useState<boolean>(false);');
+    expect(modalSrc).toContain('const [accCuesOpen, setAccCuesOpen] = useState<boolean>(false);');
+    expect(modalSrc).toContain("activeView === 'intensity' && analysisData && analysisData.analysis_quality !== 'insufficient' && analysisData.repetitions_summary.length > 0");
+    expect(modalSrc).toContain('REP #${currentFrame.rep_number} · ${phaseLabel} · ${relVelPct}% vel.');
+  });
 });
