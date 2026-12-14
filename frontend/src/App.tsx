@@ -9,6 +9,7 @@ import { ActiveWorkoutScreen } from './components/ActiveWorkoutScreen';
 import { BodyTrackingScreen } from './components/BodyTrackingScreen';
 import { AiBiomechanicsModal } from './components/AiBiomechanicsModal';
 import { VideoPoseAnalysisModal } from './components/VideoPoseAnalysisModal';
+import { VideoAnalysisQueueProvider, FloatingVideoAnalysisPill, useVideoAnalysisQueue } from './context/VideoAnalysisQueueContext';
 import { SettingsModal } from './components/SettingsModal';
 import { DailyStepsScreen } from './components/DailyStepsScreen';
 import { EnergyBalanceScreen } from './components/EnergyBalanceScreen';
@@ -275,7 +276,8 @@ function setStoredJson(key: string, value: any): void {
   }
 }
 
-export function App() {
+function AppContent() {
+  const { job: videoQueueJob, retryLastJob, dismissJob } = useVideoAnalysisQueue();
   const [currentUser, setCurrentUserState] = useState<UserProfile | null>(() => getCurrentUser());
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('synced');
   
@@ -952,6 +954,16 @@ export function App() {
         onClose={() => setIsVideoModalOpen(false)}
       />
 
+      <FloatingVideoAnalysisPill
+        job={videoQueueJob}
+        isModalOpen={isVideoModalOpen}
+        onOpenModal={() => setIsVideoModalOpen(true)}
+        onRetry={() => {
+          void retryLastJob();
+        }}
+        onDismiss={dismissJob}
+      />
+
       {/* AI Machine Scanner & Biomechanical RAG Modal */}
       <AiBiomechanicsModal
         isOpen={isAiModalOpen}
@@ -972,6 +984,14 @@ export function App() {
       />
 
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <VideoAnalysisQueueProvider>
+      <AppContent />
+    </VideoAnalysisQueueProvider>
   );
 }
 export default App;

@@ -1715,6 +1715,56 @@ def apply_rotation_to_frame(frame_rgb: np.ndarray, rotation: int) -> np.ndarray:
         return cv2.rotate(frame_rgb, cv2.ROTATE_90_COUNTERCLOCKWISE)
     return frame_rgb
 
+def _ffprobe_video_meta(video_path: str) -> Optional[Dict[str, Any]]:
+    """Fast single-call ffprobe metadata reader returning width, height, fps, duration, rotation."""
+    import subprocess, json, shutil
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [ffprobe_bin, "-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", video_path],
+            capture_output=True, text=True, timeout=5,
+        )
+        if res.returncode != 0:
+            return None
+        data = json.loads(res.stdout)
+        fmt_dur = float(data.get("format", {}).get("duration") or 0.0)
+        for s in data.get("streams", []):
+            if s.get("codec_type") != "video":
+                continue
+            w = int(s.get("width") or 0)
+            h = int(s.get("height") or 0)
+            fps = 0.0
+            for rate_key in ("avg_frame_rate", "r_frame_rate"):
+                rate_str = str(s.get(rate_key) or "")
+                if "/" in rate_str:
+                    num, den = rate_str.split("/", 1)
+                    if float(den) > 0:
+                        fps = float(num) / float(den)
+                        if fps > 0:
+                            break
+                elif rate_str:
+                    fps = float(rate_str)
+                    if fps > 0:
+                        break
+            dur = float(s.get("duration") or fmt_dur or 0.0)
+            rot = 0
+            tags = s.get("tags", {})
+            if "rotate" in tags:
+                rot = int(float(tags["rotate"])) % 360
+            else:
+                for sd in s.get("side_data_list", []):
+                    if "rotation" in sd:
+                        r = int(float(sd["rotation"])) % 360
+                        rot = (360 + r) % 360 if r < 0 else r
+                        break
+            return {"width": w, "height": h, "fps": fps, "duration": dur, "rotation": rot}
+    except Exception:
+        return None
+    return None
+
+
 def optimize_video_with_ffmpeg(
     input_path: str,
     max_h: int = 480,
@@ -1745,10 +1795,31 @@ def optimize_video_with_ffmpeg(
     if not ffmpeg_bin:
         return input_path, False
 
-    raw_rot = get_video_rotation(input_path)
+    probe_meta = _ffprobe_video_meta(input_path)
+    raw_rot = probe_meta["rotation"] if probe_meta is not None else get_video_rotation(input_path)
 
-    # Bypass ffmpeg completely if input is already trimmed, upright (rot==0), <=480p and <=18fps
-    if start_time <= 0.05 and end_time is None and raw_rot == 0:
+    # Bypass ffmpeg completely if ffprobe confirms clip is already optimized (fps <= 16, height <= 540 or short side <= 540, rotation == 0)
+    if probe_meta is not None and raw_rot == 0 and start_time <= 0.05:
+        in_w = probe_meta["width"]
+        in_h = probe_meta["height"]
+        in_fps = probe_meta["fps"]
+        in_dur = probe_meta["duration"]
+        already_trimmed = (
+            end_time is None
+            or (in_dur > 0.0 and abs(in_dur - max(0.0, end_time - start_time)) <= 0.85)
+        )
+        if (
+            already_trimmed
+            and in_w > 0
+            and in_h > 0
+            and (in_h <= 540 or min(in_w, in_h) <= 540)
+            and 0.0 < in_fps <= 16.0
+        ):
+            print(f"[FFmpeg Bypass] ffprobe confirmed optimized ({in_w}x{in_h} @ {in_fps:.2f}fps, rot=0, dur={in_dur:.2f}s). Skipping re-encode.")
+            return input_path, False
+
+    # Fallback OpenCV check if ffprobe binary is unavailable
+    if probe_meta is None and start_time <= 0.05 and end_time is None and raw_rot == 0:
         try:
             cap_chk = cv2.VideoCapture(input_path)
             if cap_chk.isOpened():
@@ -1756,7 +1827,7 @@ def optimize_video_with_ffmpeg(
                 in_h = int(cap_chk.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
                 in_fps = float(cap_chk.get(cv2.CAP_PROP_FPS) or 0.0)
                 cap_chk.release()
-                if in_w > 0 and in_h > 0 and min(in_w, in_h) <= max_h + 16 and 0.0 < in_fps <= 18.5:
+                if in_w > 0 and in_h > 0 and (in_h <= 540 or min(in_w, in_h) <= 540) and 0.0 < in_fps <= 16.0:
                     print(f"[FFmpeg Bypass] Clip already optimized ({in_w}x{in_h} @ {in_fps:.1f}fps, rot=0). Skipping re-encode.")
                     return input_path, False
         except Exception:
@@ -3486,6 +3557,9 @@ def process_kinematics(
             _sh_norm_sig = -(_sh_y_arr / _stand_h)
             pca_smooth = smooth_1d_savgol(_sh_norm_sig, eff_fps, valid_start_idx, valid_end_idx, person_present_mask=person_present)
             rep_debug_stats["signal_source"] = "shoulder_height_hinge"
+            _is_heavy_compound = is_standing_hip_hinge or any(
+                k in ex_combined for k in ("romanian_deadlift", "deadlift", "squat", "hip_thrust", "back_extension")
+            )
             pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
                 pca_smooth=pca_smooth,
                 timestamps=timestamps,
@@ -3495,6 +3569,7 @@ def process_kinematics(
                 min_amp_floor=0.03,
                 person_present_mask=person_present,
                 debug_out=rep_debug_stats,
+                heavy_compound=_is_heavy_compound,
             )
         else:
             eff_x, eff_y = select_end_effector(
@@ -3516,6 +3591,9 @@ def process_kinematics(
                 person_present_mask=person_present,
             )
             if pca_smooth is not None:
+                _is_heavy_compound = any(
+                    k in ex_combined for k in ("romanian_deadlift", "deadlift", "squat", "hip_thrust", "back_extension")
+                )
                 pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
                     pca_smooth=pca_smooth,
                     timestamps=timestamps,
@@ -3524,6 +3602,7 @@ def process_kinematics(
                     effective_fps=eff_fps,
                     person_present_mask=person_present,
                     debug_out=rep_debug_stats,
+                    heavy_compound=_is_heavy_compound,
                 )
 
         # Mandatory angular fallback when PCA-1 yields < 2 reps OR stretch/peak angle diff < 15 deg

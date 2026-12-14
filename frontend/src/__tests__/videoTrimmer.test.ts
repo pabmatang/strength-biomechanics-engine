@@ -21,6 +21,7 @@ import {
   DEFAULT_TECHNIQUE_ACCORDIONS,
 } from '../utils/videoCompressor';
 import { MAX_ANALYSIS_CLIP_SECONDS, ANALYSIS_VIEW_TABS } from '../components/VideoPoseAnalysisModal';
+import { FloatingVideoAnalysisPill, type BackgroundVideoAnalysisJob } from '../context/VideoAnalysisQueueContext';
 
 describe('60s Sliding-Window Video Trimmer', () => {
   it('sets MAX_ANALYSIS_CLIP_SECONDS to 60s', () => {
@@ -191,5 +192,60 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(shouldDisplayAlignmentMetric('grip_ratio', 'incline_press', 'frontal')).toBe(true);
     expect(shouldDisplayAlignmentMetric('knee_deg', 'incline_press', 'frontal')).toBe(false);
     expect(shouldDisplayAlignmentMetric('ankle_deg', 'incline_press', 'frontal')).toBe(false);
+  });
+
+  it('renders FloatingVideoAnalysisPill while modal is closed and hides live skeleton/angles for standard users', async () => {
+    const runningJob: BackgroundVideoAnalysisJob = {
+      id: 'job_1',
+      status: 'analyzing',
+      progress: 48,
+      stageMessage: 'Analizando cinemática...',
+      exerciseId: 'romanian_deadlift',
+      exerciseName: 'Peso Muerto Rumano',
+      targetMuscle: 'Isquiosurales (Femoral)',
+      loadType: 'free_weight',
+      fileName: 'rdl.mp4',
+      videoObjectUrl: 'blob:rdl',
+      trimRange: { start: 0, end: 20, duration: 20 },
+      perceivedRir: null,
+      perceivedRirLabel: null,
+      perceivedFocus: null,
+      result: null,
+      errorMessage: null,
+    };
+    const runningHtml = renderToStaticMarkup(
+      React.createElement(FloatingVideoAnalysisPill, {
+        job: runningJob,
+        isModalOpen: false,
+        onOpenModal: () => {},
+        onRetry: () => {},
+        onDismiss: () => {},
+      })
+    );
+    expect(runningHtml).toContain('Analizando Peso Muerto Rumano...');
+    expect(runningHtml).toContain('48%');
+
+    const completedHtml = renderToStaticMarkup(
+      React.createElement(FloatingVideoAnalysisPill, {
+        job: { ...runningJob, status: 'completed', progress: 100 },
+        isModalOpen: false,
+        onOpenModal: () => {},
+        onRetry: () => {},
+        onDismiss: () => {},
+      })
+    );
+    expect(completedHtml).toContain('Análisis listo · Ver resultados');
+
+    const fs = await import('fs');
+    const path = await import('path');
+    const modalSrc = fs.readFileSync(
+      path.resolve(__dirname, '../components/VideoPoseAnalysisModal.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).toContain('Continuar en segundo plano');
+    expect(modalSrc).toContain('const [showLeverArms, setShowLeverArms] = useState<boolean>(false);');
+    expect(modalSrc).toContain('{isSuperUser && showLeverArms && (');
+    expect(modalSrc).not.toContain('Cadera: ${Math.round(currentFrame?.angles?.hip ?? 120)}°');
+    expect(modalSrc).not.toContain('Codo: ${Math.round(currentFrame?.angles?.elbow ?? 90)}°');
   });
 });

@@ -426,3 +426,116 @@ def test_rdl_8_reps_counted_and_alignment_omits_elbow_shoulder_abduction():
         assert "hip_deg" in af["metrics"]
         assert "knee_deg" in af["metrics"]
         assert "torso_deg" in af["metrics"]
+
+
+def test_rdl_47s_8_reps_with_occlusion_ripples_no_double_counting():
+    """Replicate 47s RDL signal with 8 real reps (~5.5s apart) and 1.0-1.4s 25% occlusion ripples."""
+    from rep_counter import smooth_1d_savgol, count_reps_sliding_window
+
+    fps = 15.0
+    dur_s = 47.0
+    n_frames = int(round(dur_s * fps))
+    timestamps = [i / fps for i in range(n_frames)]
+
+    # 8 clean reps across [2.5s, 45.5s] (5.7s period -> peaks at 4.7, 10.4, ..., 44.6), with 25% 1.2s ripples
+    t_arr = np.asarray(timestamps, dtype=np.float64)
+    sig = np.zeros(n_frames, dtype=np.float64)
+    rep_centers = [4.7 + 5.7 * i for i in range(8)]
+    for idx_f, t in enumerate(t_arr):
+        base = 0.5 * (1.0 + np.cos(2.0 * np.pi * (t - 4.7) / 5.7))
+        ripple = 0.0
+        for rc in rep_centers:
+            if abs(t - rc) < 0.7:
+                ripple = -0.25 * np.exp(-((t - rc) / 0.25) ** 2)
+        sig[idx_f] = base + ripple
+
+    smoothed = smooth_1d_savgol(sig, fps, 0, n_frames - 1, person_present_mask=np.ones(n_frames, dtype=bool))
+    dbg: dict = {}
+    reps, _ = count_reps_sliding_window(
+        pca_smooth=smoothed,
+        timestamps=timestamps,
+        valid_start=0,
+        valid_end=n_frames - 1,
+        effective_fps=fps,
+        min_amp_floor=0.03,
+        person_present_mask=np.ones(n_frames, dtype=bool),
+        debug_out=dbg,
+        heavy_compound=True,
+    )
+    assert len(reps) == 8, f"Expected 8 reps, got {len(reps)} (debug={dbg})"
+    peak_times = dbg.get("peak_times_s", [])
+    assert all((peak_times[i + 1] - peak_times[i]) >= 1.5 for i in range(len(peak_times) - 1))
+
+
+def test_vlm_rdl_142deg_knee_classifies_gluteo_mayor_with_coherent_reason():
+    from vlm_coach import analyze_technique_vlm
+
+    frames_rgb, _, _, _ = _make_synthetic_rdl_clip(n_frames=30, fps=15.0)
+    raw_tech = TechniqueAuditSchema(
+        stretch_alignment=FrameAlignmentEvalSchema(
+            status="optimal",
+            hip_angle=82,
+            knee_angle=142,
+            torso_inclination=85,
+            clinical_note="Flexión notable de rodilla (142°) con tibia vertical.",
+        ),
+        peak_alignment=FrameAlignmentEvalSchema(
+            status="optimal",
+            hip_angle=176,
+            knee_angle=174,
+            torso_inclination=4,
+            clinical_note="Bloqueo erguido completo.",
+        ),
+        stretch_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=460, y=580),
+            primary_joint=AnchorPointSchema(x=600, y=550),
+            secondary_joint=AnchorPointSchema(x=465, y=740),
+            tension_minimal=False,
+            moment_arm_split=[
+                MomentArmSplitItem(label="Glúteo Mayor", pct=78.0),
+                MomentArmSplitItem(label="Rodilla", pct=22.0),
+            ],
+        ),
+        peak_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=470, y=490),
+            primary_joint=AnchorPointSchema(x=472, y=540),
+            secondary_joint=AnchorPointSchema(x=468, y=740),
+            tension_minimal=True,
+            moment_arm_split=[],
+        ),
+        # Deliberately pass stale Isquiosurales + grip reason to verify deterministic guard enforces Glúteo Mayor
+        primary_muscle="Isquiosurales (Femoral)",
+        limiting_factor_reason="Fatiga del agarre y erectores espinales.",
+        synergists=[
+            SynergistItemSchema(muscle_name="Isquiosurales (Femoral)", effective_set_credit=0.5),
+            SynergistItemSchema(muscle_name="Erectores Espinales", effective_set_credit=0.4),
+        ],
+        actionable_adjustments=["Empuja la cadera atrás manteniendo la tibia vertical."],
+        technique_cues=[],
+    )
+    mock_client = SimpleNamespace(
+        models=SimpleNamespace(
+            generate_content=lambda **kw: SimpleNamespace(text=raw_tech.model_dump_json())
+        )
+    )
+    audit = analyze_technique_vlm(
+        stretch_frame_rgb=frames_rgb[10],
+        peak_frame_rgb=frames_rgb[20],
+        context={
+            "exercise_name": "Peso Muerto Rumano (Barra/Mancuernas)",
+            "exercise_type": "romanian_deadlift",
+            "machine_name": "Libre",
+            "equipment": "free_weight",
+            "catalog_primary_muscle": "Isquiosurales (Femoral)",
+            "total_reps": 8,
+            "avg_tempo_str": "2.0s-0.2s-2.0s",
+            "velocity_loss_pct": 28,
+            "estimated_rir": "1-2",
+            "camera_view": "lateral",
+        },
+        api_key="dummy-key",
+        client=mock_client,
+    )
+    assert audit.primary_muscle == "Glúteo Mayor"
+    assert audit.stretch_alignment.knee_angle == 142
+    assert "glúteo" in audit.limiting_factor_reason.lower()

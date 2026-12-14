@@ -60,6 +60,7 @@ import { ResistanceCurveEditor } from './ResistanceCurveEditor';
 import { type MachineResistanceProfile } from '../utils/machinePhysicsEngine';
 import { isSuperUserMode } from '../utils/superuserCurveStore';
 import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric, createFrozenTrimRange, resolveEffectivePlayerRange, shouldDisplayAlignmentMetric, DEFAULT_TECHNIQUE_ACCORDIONS, type FrozenTrimRange } from '../utils/videoCompressor';
+import { useOptionalVideoAnalysisQueue } from '../context/VideoAnalysisQueueContext';
 import {
   analyzeVideoWithModal,
   requestCoachReviewWithModal,
@@ -1035,6 +1036,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
   // Superuser / Dev mode state
   const [isSuperUser, setIsSuperUser] = useState<boolean>(() => isSuperUserMode());
+  const videoQueue = useOptionalVideoAnalysisQueue();
   useEffect(() => {
     const handleState = () => setIsSuperUser(isSuperUserMode());
     window.addEventListener('mia_superuser_state_changed', handleState);
@@ -1160,7 +1162,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const dragStartRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [showLeverArms, setShowLeverArms] = useState<boolean>(true);
+  const [showLeverArms, setShowLeverArms] = useState<boolean>(false);
   const [showCanvasText, setShowCanvasText] = useState<boolean>(true);
   const [showEngineSettings, setShowEngineSettings] = useState<boolean>(false);
   const [showConfigBottomSheet, setShowConfigBottomSheet] = useState<boolean>(false);
@@ -1280,6 +1282,19 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
+      if (videoElementRef.current) {
+        videoElementRef.current.pause();
+        setIsVideoPlaying(false);
+      }
+      const hasBgJob = Boolean(
+        videoQueue?.job &&
+        (videoQueue.job.status === 'compressing' ||
+          videoQueue.job.status === 'analyzing' ||
+          videoQueue.job.status === 'completed')
+      );
+      if (hasBgJob) {
+        return;
+      }
       setShowConfigBottomSheet(false);
       setBackendDiagnosis(null);
       setAnalysisData(null);
@@ -1294,8 +1309,41 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         setUploadedVideoUrl(null);
         setUploadedFileName(null);
       }
+      return;
     }
-  }, [isOpen]);
+
+    const qJob = videoQueue?.job;
+    if (!qJob) return;
+
+    if (qJob.videoObjectUrl && uploadedVideoUrl !== qJob.videoObjectUrl) {
+      setUploadedVideoUrl(qJob.videoObjectUrl);
+      setUploadedFileName(qJob.fileName);
+    }
+    if (qJob.trimRange) {
+      setFrozenTrimRange(qJob.trimRange);
+      frozenTrimRangeRef.current = qJob.trimRange;
+      setTrimStart(qJob.trimRange.start);
+      setTrimEnd(qJob.trimRange.end);
+    }
+    setPipelineProgress(qJob.progress);
+    setPipelineMessage(qJob.stageMessage);
+    if (qJob.status === 'compressing' || qJob.status === 'analyzing') {
+      setPipelineState(qJob.status);
+    } else if (qJob.status === 'completed' && qJob.result) {
+      setAnalysisData(qJob.result);
+      setRepCount(qJob.result.total_reps);
+      setPipelineState('ready');
+      setPipelineProgress(100);
+      setPipelineMessage('');
+      setBackendReadyWhileCheckIn(false);
+      pendingAnalysisResultRef.current = null;
+      setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
+      setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
+    } else if (qJob.status === 'error') {
+      setPipelineState('error');
+      setPipelineMessage(qJob.errorMessage || 'Error al conectar con el microservicio GPU.');
+    }
+  }, [isOpen, videoQueue?.job]);
 
   // Log telemetry pose audit
   useEffect(() => {
@@ -1533,6 +1581,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    videoQueue?.dismissJob();
 
     uploadedFileRef.current = file;
 
@@ -1726,27 +1775,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       const range = { startTime: trimStart, endTime: trimEnd };
       let videoBlobToSend: Blob = file;
 
-      // Client-side trim + downscale ONLY for huge (>25 MB) files at 1.0x real-time speed (no playbackRate > 1).
-      // The result player always keeps the original crisp File URL strictly bounded to [trimStart, trimEnd].
-      if (file.size > 25 * 1024 * 1024) {
-        setPipelineState('compressing');
-        setPipelineMessage(`Optimizando vídeo (${(file.size / (1024 * 1024)).toFixed(0)} MB)...`);
-        const preparedBlob = await trimAndCompressVideo(file, trimStart, trimEnd, {
-          maxWidth: 480,
-          targetFps: 15,
-          bitrate: 800_000,
-          maxDurationSec: MAX_ANALYSIS_CLIP_SECONDS,
-          onProgress: (pct) => {
-            setPipelineProgress(Math.max(5, Math.min(35, Math.round(pct * 0.35))));
-            setPipelineMessage(`Comprimiendo tramo en tu dispositivo (${pct}%)...`);
-          }
-        });
-        videoBlobToSend = preparedBlob;
-      }
-      compressedBlobRef.current = videoBlobToSend;
-      setPipelineProgress(45);
-      setPipelineState('analyzing');
-
       const manualActive = catalogMachine ? true : (isManualOverrideRef.current || isManualOverride);
       const exToSend = catalogMachine
         ? catalogMachine.canonicalExerciseType
@@ -1757,16 +1785,79 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       const muscleToSend = manualActive ? activeExercise.targetMuscle : 'auto';
       const loadToSend = catalogMachine ? 'machine' : (manualActive ? activeExercise.loadType : 'auto');
 
-      await runPipelineAnalysis(
-        videoBlobToSend,
-        fileId,
-        exToSend,
-        muscleToSend,
-        loadToSend,
-        range,
-        exNameToSend,
-        manualActive
-      );
+      if (videoQueue && uploadedVideoUrl) {
+        let userProfile = null;
+        try {
+          const pSaved = localStorage.getItem('client_anthropometric_profile');
+          if (pSaved) userProfile = JSON.parse(pSaved);
+        } catch (e) {}
+
+        const config: ExerciseConfig = {
+          exerciseType: exToSend,
+          exerciseName: exNameToSend || activeExercise?.name,
+          targetMuscle: muscleToSend,
+          loadType: loadToSend === 'cable' ? 'cable' : loadToSend === 'machine' ? 'machine' : 'free_weight',
+          isManualOverride: manualActive || Boolean(defaultExerciseId && defaultExerciseId !== 'auto'),
+          geminiApiKey: (import.meta as any).env?.VITE_GEMINI_API_KEY || '',
+          weightKg: weightKg && weightKg > 0 ? weightKg : undefined,
+          targetReps: targetReps && targetReps > 0 ? targetReps : undefined,
+          anthropometry: userProfile,
+          runVlm: true,
+        };
+
+        const qResult = await videoQueue.startJob({
+          sourceFile: file,
+          fileId,
+          videoObjectUrl: uploadedVideoUrl,
+          trimRange: frozen,
+          config,
+          exerciseId: exToSend,
+          exerciseName: exNameToSend || activeExercise?.name || 'Ejercicio',
+          targetMuscle: muscleToSend,
+          loadType: loadToSend,
+          shouldCompress: file.size > 25 * 1024 * 1024,
+        });
+        if (!qResult) return;
+        setAnalysisData(qResult);
+        setRepCount(qResult.total_reps);
+        setPipelineState('ready');
+        setPipelineMessage('');
+        setPipelineProgress(100);
+        setBackendReadyWhileCheckIn(false);
+        pendingAnalysisResultRef.current = null;
+        setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
+        setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
+      } else {
+        if (file.size > 25 * 1024 * 1024) {
+          setPipelineState('compressing');
+          setPipelineMessage(`Optimizando vídeo (${(file.size / (1024 * 1024)).toFixed(0)} MB)...`);
+          const preparedBlob = await trimAndCompressVideo(file, trimStart, trimEnd, {
+            maxWidth: 480,
+            targetFps: 15,
+            bitrate: 800_000,
+            maxDurationSec: MAX_ANALYSIS_CLIP_SECONDS,
+            onProgress: (pct) => {
+              setPipelineProgress(Math.max(5, Math.min(35, Math.round(pct * 0.35))));
+              setPipelineMessage(`Comprimiendo tramo en tu dispositivo (${pct}%)...`);
+            }
+          });
+          videoBlobToSend = preparedBlob;
+        }
+        compressedBlobRef.current = videoBlobToSend;
+        setPipelineProgress(45);
+        setPipelineState('analyzing');
+
+        await runPipelineAnalysis(
+          videoBlobToSend,
+          fileId,
+          exToSend,
+          muscleToSend,
+          loadToSend,
+          range,
+          exNameToSend,
+          manualActive
+        );
+      }
 
       if (videoElementRef.current) {
         safeSeekVideo(trimStart);
@@ -2985,24 +3076,26 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowLeverArms(prev => {
-                      const next = !prev;
-                      setShowCanvasText(next);
-                      return next;
-                    });
-                  }}
-                  className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1.5 transition active:scale-95 ${
-                    showLeverArms
-                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 shadow-sm'
-                      : 'bg-slate-950/80 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
-                  }`}
-                >
-                  {showLeverArms ? <Eye className="w-3.5 h-3.5 text-cyan-300" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
-                  <span>{showLeverArms ? 'Detalles: ON' : 'Detalles: OFF'}</span>
-                </button>
+                {isSuperUser && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowLeverArms(prev => {
+                        const next = !prev;
+                        setShowCanvasText(next);
+                        return next;
+                      });
+                    }}
+                    className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1.5 transition active:scale-95 ${
+                      showLeverArms
+                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 shadow-sm'
+                        : 'bg-slate-950/80 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
+                    }`}
+                  >
+                    {showLeverArms ? <Eye className="w-3.5 h-3.5 text-cyan-300" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
+                    <span>{showLeverArms ? 'Detalles: ON' : 'Detalles: OFF'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -3110,11 +3203,13 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   className="w-full h-full object-contain pointer-events-none"
                 />
 
-                {/* Overlay Canvas 1:1 Synchronized */}
-                <canvas
-                  ref={canvasRef}
-                  className="absolute inset-0 w-full h-full pointer-events-none"
-                />
+                {/* Overlay Canvas 1:1 Synchronized (Superuser debug only) */}
+                {isSuperUser && showLeverArms && (
+                  <canvas
+                    ref={canvasRef}
+                    className="absolute inset-0 w-full h-full pointer-events-none"
+                  />
+                )}
               </div>
 
               {/* Codec / Format Error Alert */}
@@ -3143,13 +3238,22 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                             : `Procesando biomecánica... ${pipelineProgress}%`}
                         </span>
                       </span>
-                      <button
-                        type="button"
-                        onClick={finishCheckInAndShowResults}
-                        className="text-[11px] font-bold text-slate-300 hover:text-white px-2.5 py-1 rounded-lg bg-slate-800/90 border border-slate-700 transition"
-                      >
-                        {backendReadyWhileCheckIn ? 'Ver resultados' : 'Saltar'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onClose}
+                          className="text-[11px] font-bold text-cyan-200 hover:text-white px-2.5 py-1 rounded-lg bg-cyan-600/25 border border-cyan-500/40 transition"
+                        >
+                          Continuar en segundo plano
+                        </button>
+                        <button
+                          type="button"
+                          onClick={finishCheckInAndShowResults}
+                          className="text-[11px] font-bold text-slate-300 hover:text-white px-2.5 py-1 rounded-lg bg-slate-800/90 border border-slate-700 transition"
+                        >
+                          {backendReadyWhileCheckIn ? 'Ver resultados' : 'Saltar'}
+                        </button>
+                      </div>
                     </div>
                     <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                       <div
@@ -3362,13 +3466,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                           ? `${analysisData?.total_reps ?? 0} REPS`
                           : (currentFrame?.phase || 'IDLE')}
                       </span>
-                      {activeView === 'technique' && (
-                        <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-blue-500/40 text-blue-200 text-[10px] font-mono font-bold shadow-md">
-                          {isUpperBody
-                            ? `Codo: ${Math.round(currentFrame?.angles?.elbow ?? 90)}° · Hombro: ${Math.round(currentFrame?.angles?.shoulder ?? 45)}°`
-                            : `Cadera: ${Math.round(currentFrame?.angles?.hip ?? 120)}° · Rodilla: ${Math.round(currentFrame?.angles?.knee ?? 90)}°`}
-                        </span>
-                      )}
                     </>
                   )}
                 </div>

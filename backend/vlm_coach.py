@@ -405,10 +405,12 @@ REGLAS OBLIGATORIAS:
    - El ángulo de cadera (hip_angle) es el ángulo interno entre la línea del torso (hombro–cadera) y el fémur (cadera–rodilla): de pie erguido es ~170°–180° y en el fondo de un RDL con el torso casi paralelo al suelo es ~65°–95° (no ~110°).
 2. REGLAS BIOMECÁNICAS POR PATRÓN:
    - PESO MUERTO RUMANO / BISAGRA (romanian_deadlift, deadlift):
-     * Evalúa knee_angle en Imagen 1 (Fondo):
-       - >= 155° (piernas semirrígidas): primary_muscle = "Isquiosurales (Femoral)". Nunca recomiendes "reducir flexión de rodilla".
-       - <= 145° (flexión moderada-alta): primary_muscle = "Glúteo Mayor".
-       - 146°-154°: primary_muscle = "Isquiosurales y Glúteo".
+     * Aunque el disco cubra la rótula, calcula SIEMPRE el knee_angle real proyectando la línea visible del fémur (desde la cadera/glúteo) y la línea visible de la tibia (desde el tobillo/espinilla). NO devuelvas null si se ven muslo y espinilla.
+     * NO asumas piernas rígidas solo porque el torso esté horizontal. Evalúa con rigor cuánta flexión real hay en knee_angle en Imagen 1 (Fondo):
+       - >= 160° (piernas casi rectas / semirrígidas, flexión <= 20°): primary_muscle = "Isquiosurales (Femoral)". Nunca recomiendes "reducir flexión de rodilla".
+       - <= 150° (flexión moderada-notable, flexión >= 30°, muslo claramente inclinado hacia delante y tibia vertical): primary_muscle = "Glúteo Mayor" (la flexión de rodilla acorta distalmente los isquios y desplaza la mayor demanda mecánica al glúteo mayor).
+       - 151°-159°: primary_muscle = "Isquiosurales y Glúteo".
+     * El texto de limiting_factor_reason debe ser 100% coherente con el primary_muscle elegido (nunca titules Isquiosurales y pongas como explicación fatiga de agarre o erectores espinales).
      * Sinergistas reales: Erectores Espinales, Trapecio, Dorsal Ancho, Antebrazos / Agarre (y el no principal entre Glúteo Mayor / Isquiosurales).
      * En Imagen 2 (Bloqueo de pie erguido): marca peak_lever.tension_minimal = true (la carga cae alineada sobre el eje) en vez de inventar repartos tipo 66%/34%.
    - EMPUJES (bench_press, incline_press, chest_press_machine, shoulder_press):
@@ -503,11 +505,37 @@ def analyze_technique_vlm(
     raw_text = getattr(resp, "text", None) or ""
     parsed = TechniqueAuditSchema.model_validate_json(raw_text)
 
-    cleaned_syns = _dedupe_synergists(parsed.primary_muscle, parsed.synergists)
+    stretch_san = _sanitize_alignment(parsed.stretch_alignment)
+    peak_san = _sanitize_alignment(parsed.peak_alignment)
+    prim_muscle = parsed.primary_muscle
+    lim_reason = parsed.limiting_factor_reason
+
+    ex_id_l = f"{context.get('exercise_type', '')} {context.get('exercise_name', '')}".lower()
+    if any(k in ex_id_l for k in ("romanian_deadlift", "deadlift", "peso muerto")) and stretch_san.knee_angle is not None:
+        kn_s = stretch_san.knee_angle
+        if kn_s <= 150:
+            prim_muscle = "Glúteo Mayor"
+            if "glúteo" not in lim_reason.lower() and "gluteo" not in lim_reason.lower():
+                lim_reason = (
+                    f"Flexión notable de rodilla (~{kn_s}°): acorta distalmente los isquiosurales y "
+                    f"desplaza la mayor demanda mecánica al Glúteo Mayor."
+                )
+        elif kn_s >= 160:
+            prim_muscle = "Isquiosurales (Femoral)"
+            if "isquio" not in lim_reason.lower() and "femoral" not in lim_reason.lower():
+                lim_reason = (
+                    f"Piernas semirrígidas (rodilla ~{kn_s}°): máxima elongación y demanda mecánica sobre Isquiosurales."
+                )
+        else:
+            prim_muscle = "Isquiosurales y Glúteo"
+
+    cleaned_syns = _dedupe_synergists(prim_muscle, parsed.synergists)
     return parsed.model_copy(
         update={
-            "stretch_alignment": _sanitize_alignment(parsed.stretch_alignment),
-            "peak_alignment": _sanitize_alignment(parsed.peak_alignment),
+            "stretch_alignment": stretch_san,
+            "peak_alignment": peak_san,
+            "primary_muscle": prim_muscle,
+            "limiting_factor_reason": lim_reason,
             "synergists": cleaned_syns,
             "actionable_adjustments": list(parsed.actionable_adjustments[:3]),
             "technique_cues": list(parsed.technique_cues[:3]),
