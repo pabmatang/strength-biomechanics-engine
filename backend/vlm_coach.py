@@ -252,14 +252,23 @@ def _get_vlm_model() -> str:
 
 def _get_vlm_model_candidates() -> List[str]:
     primary = _get_vlm_model()
-    cands = [primary, "gemini-3-flash-preview", "gemini-flash-latest"]
-    seen = set()
-    out: List[str] = []
-    for m in cands:
-        if m and m not in seen:
-            seen.add(m)
-            out.append(m)
-    return out
+    cands = [primary, primary, "gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    return [m for m in cands if m]
+
+
+def _discover_flash_fallback_models(client: Any, exclude: set) -> List[str]:
+    """Query client.models.list() for any available Gemini Flash model not yet tried."""
+    discovered: List[str] = []
+    try:
+        for m in client.models.list():
+            name = str(getattr(m, "name", "") or "").replace("models/", "")
+            methods = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
+            if "flash" in name.lower() and name not in exclude:
+                if not methods or any("generateContent" in str(a) for a in methods):
+                    discovered.append(name)
+    except Exception:
+        pass
+    return discovered[:2]
 
 
 def _generate_with_model_fallback(
@@ -268,11 +277,12 @@ def _generate_with_model_fallback(
     config: Any,
     timeout_s: float = 15.0,
 ) -> Tuple[Any, str]:
-    """Try primary VLM model, falling back to secondary Gemini Flash models on 503/429/404."""
+    """Try primary VLM model (with quick retry on 503), falling back to secondary/discovered Flash models."""
     last_exc: Optional[Exception] = None
     models = _get_vlm_model_candidates()
-    per_try_timeout = max(5.0, float(timeout_s) / max(1, len(models)) + 3.0)
+    tried = set()
     for idx, model_name in enumerate(models):
+        tried.add(model_name)
         try:
             def _invoke(m=model_name):
                 return client.models.generate_content(
@@ -280,14 +290,29 @@ def _generate_with_model_fallback(
                     contents=contents,
                     config=config,
                 )
-            resp = _call_with_timeout(_invoke, timeout_s=per_try_timeout if idx > 0 else min(timeout_s, 10.0))
+            resp = _call_with_timeout(_invoke, timeout_s=min(timeout_s, 12.0))
             return resp, model_name
         except Exception as exc:
             last_exc = exc
             msg = str(exc).upper()
             is_transient_or_model = any(k in msg for k in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "TIMEOUT"))
-            if not is_transient_or_model or idx == len(models) - 1:
+            if not is_transient_or_model:
                 raise
+            if idx == 0 and any(k in msg for k in ("503", "UNAVAILABLE", "429")):
+                time.sleep(0.8)
+
+    for disc_model in _discover_flash_fallback_models(client, tried):
+        try:
+            def _invoke_disc(m=disc_model):
+                return client.models.generate_content(
+                    model=m,
+                    contents=contents,
+                    config=config,
+                )
+            resp = _call_with_timeout(_invoke_disc, timeout_s=min(timeout_s, 12.0))
+            return resp, disc_model
+        except Exception as exc:
+            last_exc = exc
     raise last_exc or RuntimeError("All VLM model candidates failed")
 
 

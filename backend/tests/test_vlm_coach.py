@@ -316,5 +316,5 @@ def test_vlm_503_falls_back_to_secondary_gemini_model():
     )
     assert sel.scene_valid is True
     assert len(called_models) == 2
-    assert called_models[1] == "gemini-3-flash-preview"
+    assert called_models[1] == "gemini-3.5-flash-lite"
     assert f_s != f_p
