@@ -285,3 +285,36 @@ def test_hybrid_vlm_timeout_falls_back_cleanly_with_vlm_error():
     assert res["vlm_error"] is not None and "timed out" in res["vlm_error"]
     assert res["total_reps"] >= 2
     assert len(res["alignment_frames"]) == 2
+
+
+def test_vlm_503_falls_back_to_secondary_gemini_model():
+    frames_rgb, timestamps, _, _ = _make_synthetic_rdl_clip(n_frames=45, fps=15.0)
+    payload = KeyframeSelectionSchema(
+        scene_valid=True,
+        invalid_reason=None,
+        stretch_tile_idx=3,
+        peak_tile_idx=9,
+        camera_view="lateral",
+    ).model_dump_json()
+    called_models = []
+
+    def _gen(**kw):
+        called_models.append(kw.get("model"))
+        if len(called_models) == 1:
+            raise RuntimeError("503 UNAVAILABLE. high demand")
+        return SimpleNamespace(text=payload)
+
+    mock_client = SimpleNamespace(models=SimpleNamespace(generate_content=_gen))
+    sel, f_s, f_p, _, _ = select_keyframes_vlm(
+        frames_rgb=frames_rgb,
+        timestamps=timestamps,
+        repetitions_summary=[{"start_time": 0.5, "end_time": 2.5}],
+        exercise_name="Peso Muerto Rumano",
+        exercise_family="hip_hinge",
+        api_key="dummy-key",
+        client=mock_client,
+    )
+    assert sel.scene_valid is True
+    assert len(called_models) == 2
+    assert called_models[1] == "gemini-3-flash-preview"
+    assert f_s != f_p

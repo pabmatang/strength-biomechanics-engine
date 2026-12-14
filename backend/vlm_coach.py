@@ -250,6 +250,47 @@ def _get_vlm_model() -> str:
     return os.environ.get("VLM_MODEL", DEFAULT_VLM_MODEL).strip() or DEFAULT_VLM_MODEL
 
 
+def _get_vlm_model_candidates() -> List[str]:
+    primary = _get_vlm_model()
+    cands = [primary, "gemini-3-flash-preview", "gemini-flash-latest"]
+    seen = set()
+    out: List[str] = []
+    for m in cands:
+        if m and m not in seen:
+            seen.add(m)
+            out.append(m)
+    return out
+
+
+def _generate_with_model_fallback(
+    client: Any,
+    contents: Any,
+    config: Any,
+    timeout_s: float = 15.0,
+) -> Tuple[Any, str]:
+    """Try primary VLM model, falling back to secondary Gemini Flash models on 503/429/404."""
+    last_exc: Optional[Exception] = None
+    models = _get_vlm_model_candidates()
+    per_try_timeout = max(5.0, float(timeout_s) / max(1, len(models)) + 3.0)
+    for idx, model_name in enumerate(models):
+        try:
+            def _invoke(m=model_name):
+                return client.models.generate_content(
+                    model=m,
+                    contents=contents,
+                    config=config,
+                )
+            resp = _call_with_timeout(_invoke, timeout_s=per_try_timeout if idx > 0 else min(timeout_s, 10.0))
+            return resp, model_name
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc).upper()
+            is_transient_or_model = any(k in msg for k in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "TIMEOUT"))
+            if not is_transient_or_model or idx == len(models) - 1:
+                raise
+    raise last_exc or RuntimeError("All VLM model candidates failed")
+
+
 # ---------------------------------------------------------------------------
 # Step 1: Select Keyframes via 4x3 Contact Sheet
 # ---------------------------------------------------------------------------
@@ -292,23 +333,19 @@ def select_keyframes_vlm(
     )
 
     c = client or _get_genai_client(api_key)
-    model_name = _get_vlm_model()
-
-    def _invoke():
-        return c.models.generate_content(
-            model=model_name,
-            contents=[
-                types.Part.from_bytes(data=sheet_bytes, mime_type="image/jpeg"),
-                prompt,
-            ],
-            config=types.GenerateContentConfig(
-                temperature=0.1,
-                response_mime_type="application/json",
-                response_schema=KeyframeSelectionSchema,
-            ),
-        )
-
-    resp = _call_with_timeout(_invoke, timeout_s=timeout_s)
+    resp, _used_m = _generate_with_model_fallback(
+        client=c,
+        contents=[
+            types.Part.from_bytes(data=sheet_bytes, mime_type="image/jpeg"),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            temperature=0.1,
+            response_mime_type="application/json",
+            response_schema=KeyframeSelectionSchema,
+        ),
+        timeout_s=timeout_s,
+    )
     raw_text = getattr(resp, "text", None) or ""
     parsed = KeyframeSelectionSchema.model_validate_json(raw_text)
 
@@ -422,25 +459,21 @@ def analyze_technique_vlm(
     )
 
     c = client or _get_genai_client(api_key)
-    model_name = _get_vlm_model()
-
-    def _invoke():
-        return c.models.generate_content(
-            model=model_name,
-            contents=[
-                types.Part.from_bytes(data=img1_bytes, mime_type="image/jpeg"),
-                types.Part.from_bytes(data=img2_bytes, mime_type="image/jpeg"),
-                ctx_prompt,
-            ],
-            config=types.GenerateContentConfig(
-                system_instruction=_TECHNIQUE_SYSTEM_PROMPT,
-                temperature=0.1,
-                response_mime_type="application/json",
-                response_schema=TechniqueAuditSchema,
-            ),
-        )
-
-    resp = _call_with_timeout(_invoke, timeout_s=timeout_s)
+    resp, _used_m = _generate_with_model_fallback(
+        client=c,
+        contents=[
+            types.Part.from_bytes(data=img1_bytes, mime_type="image/jpeg"),
+            types.Part.from_bytes(data=img2_bytes, mime_type="image/jpeg"),
+            ctx_prompt,
+        ],
+        config=types.GenerateContentConfig(
+            system_instruction=_TECHNIQUE_SYSTEM_PROMPT,
+            temperature=0.1,
+            response_mime_type="application/json",
+            response_schema=TechniqueAuditSchema,
+        ),
+        timeout_s=timeout_s,
+    )
     raw_text = getattr(resp, "text", None) or ""
     parsed = TechniqueAuditSchema.model_validate_json(raw_text)
 
