@@ -1358,7 +1358,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         geminiApiKey: (import.meta as any).env?.VITE_GEMINI_API_KEY || '',
         weightKg: weightKg && weightKg > 0 ? weightKg : undefined,
         targetReps: targetReps && targetReps > 0 ? targetReps : undefined,
-        anthropometry: userProfile
+        anthropometry: userProfile,
+        runVlm: true,
       };
 
       const result = await analyzeVideoWithModal(blob, config, fileId, {

@@ -635,7 +635,7 @@ export async function analyzeVideoWithModal(
         weight_kg: config.weightKg,
         target_reps: config.targetReps,
         anthropometry: config.anthropometry,
-        run_vlm: Boolean(config.runVlm)
+        run_vlm: config.runVlm ?? true
       };
 
       response = await fetch(completeTargetUrl, {
@@ -685,7 +685,7 @@ export async function analyzeVideoWithModal(
               weight_kg: config.weightKg,
               target_reps: config.targetReps,
               anthropometry: config.anthropometry,
-              run_vlm: Boolean(config.runVlm)
+              run_vlm: config.runVlm ?? true
             })
           });
         } else {
@@ -697,7 +697,7 @@ export async function analyzeVideoWithModal(
           formData.append('load_type', String(config.loadType));
           formData.append('gemini_api_key', geminiApiKey);
           formData.append('start_time', String(startTime));
-          formData.append('run_vlm', String(Boolean(config.runVlm)));
+          formData.append('run_vlm', String(config.runVlm ?? true));
           if (endTime !== null) {
             formData.append('end_time', String(endTime));
           }

@@ -2214,18 +2214,29 @@ def run_inference_batches(
             best_metric = metric
             locked_athlete_box = trk['boxes'][0]
 
-    # Fallback if no multi-frame tracklet formed
+    # Fallback if no multi-frame tracklet formed: scan first 45 frames for largest centered person
     if locked_athlete_box is None:
-        p0 = all_frame_detections[0] if len(all_frame_detections) > 0 else []
-        if len(p0) > 0:
-            locked_athlete_box = max(p0, key=lambda x: (x[0][2]-x[0][0])*(x[0][3]-x[0][1]))[0]
-        else:
+        best_fb_score = -1.0
+        for _f_scan in range(min(n_frames, 45)):
+            for _b, _sc in all_frame_detections[_f_scan]:
+                _bw = max(1.0, _b[2] - _b[0])
+                _bh = max(1.0, _b[3] - _b[1])
+                _cx_n = ((_b[0] + _b[2]) * 0.5) / float(max(1, eff_w))
+                _cent = max(0.15, 1.0 - 1.4 * abs(_cx_n - 0.5))
+                _sc_val = (_bw * _bh) * (_cent ** 2) * max(0.3, float(_sc))
+                if _sc_val > best_fb_score:
+                    best_fb_score = _sc_val
+                    locked_athlete_box = _b
+        if locked_athlete_box is None:
             locked_athlete_box = [0.0, 0.0, float(eff_w), float(eff_h)]
 
     # Step B: Track strictly with IoU >= 0.35 lock, prohibiting jumps to spotters/third parties
+    # (while allowing recovery if initial lock was a tiny edge bystander and a large centered athlete appears)
     raw_tracked_boxes = []
     matched_confs = []
     tracked_box = locked_athlete_box
+    unmatched_streak = 0
+    frame_area_tot = float(max(1, eff_w * eff_h))
 
     for f_idx in range(n_frames):
         p_candidates = all_frame_detections[f_idx]
@@ -2261,6 +2272,24 @@ def run_inference_batches(
             valid_cands.sort(key=lambda x: x[0], reverse=True)
             tracked_box = valid_cands[0][1]
             frame_conf = valid_cands[0][2]
+            unmatched_streak = 0
+        else:
+            unmatched_streak += 1
+            # Recovery if locked box was a tiny edge bystander or lost for >= 10 frames and a centered athlete is present
+            if (prev_area < 0.08 * frame_area_tot or unmatched_streak >= 10) and len(p_candidates) > 0:
+                best_rec = None
+                best_rec_score = -1.0
+                for b, score in p_candidates:
+                    c_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
+                    c_cx_n = ((b[0] + b[2]) * 0.5) / float(max(1, eff_w))
+                    if c_area >= 0.08 * frame_area_tot and c_area >= 1.8 * prev_area and 0.15 <= c_cx_n <= 0.85:
+                        r_sc = c_area * max(0.2, 1.0 - 1.4 * abs(c_cx_n - 0.5))
+                        if r_sc > best_rec_score:
+                            best_rec_score = r_sc
+                            best_rec = (b, float(score))
+                if best_rec is not None:
+                    tracked_box, frame_conf = best_rec
+                    unmatched_streak = 0
         # If no box meets IoU >= 0.35, maintain tracked_box (smooth interpolation/persistence)
         raw_tracked_boxes.append(tracked_box)
         matched_confs.append(frame_conf)
