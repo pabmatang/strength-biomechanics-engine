@@ -23,9 +23,9 @@ import {
 import { MAX_ANALYSIS_CLIP_SECONDS, ANALYSIS_VIEW_TABS } from '../components/VideoPoseAnalysisModal';
 import { FloatingVideoAnalysisPill, type BackgroundVideoAnalysisJob } from '../context/VideoAnalysisQueueContext';
 
-describe('60s Sliding-Window Video Trimmer', () => {
-  it('sets MAX_ANALYSIS_CLIP_SECONDS to 60s', () => {
-    expect(MAX_ANALYSIS_CLIP_SECONDS).toBe(60.0);
+describe('40s Sliding-Window Video Trimmer', () => {
+  it('sets MAX_ANALYSIS_CLIP_SECONDS to 40s', () => {
+    expect(MAX_ANALYSIS_CLIP_SECONDS).toBe(40.0);
   });
 
   it('slides window across a 75s video while preserving exact span', () => {
@@ -43,9 +43,9 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(atEnd).toEqual({ start: 25.0, end: 60.0 });
   });
 
-  it('caps span at MAX_ANALYSIS_CLIP_SECONDS (60s)', () => {
+  it('caps span at MAX_ANALYSIS_CLIP_SECONDS (40s)', () => {
     const capped = computeSlidingTrimWindow(10.0, 75.0, 90.0, MAX_ANALYSIS_CLIP_SECONDS);
-    expect(capped.end - capped.start).toBe(60.0);
+    expect(capped.end - capped.start).toBe(40.0);
   });
 
   it('strictly bounds result player inside [startSec, endSec] without seeking outside trim', () => {
@@ -206,13 +206,25 @@ describe('60s Sliding-Window Video Trimmer', () => {
       loadType: 'free_weight',
       fileName: 'rdl.mp4',
       videoObjectUrl: 'blob:rdl',
-      trimRange: { start: 0, end: 20, duration: 20 },
-      perceivedRir: null,
-      perceivedRirLabel: null,
-      perceivedFocus: null,
+      trimmedBlobUrl: null,
+      trimRange: { start: 10, end: 32, duration: 22 },
+      frozenTrimRange: { start: 10, end: 32, duration: 22 },
+      checkIn: {
+        completed: true,
+        subjectiveRir: 'RIR 1–2 (Cerca del fallo)',
+        perceivedMuscle: 'Músculo objetivo',
+      },
+      perceivedRir: 1.5,
+      perceivedRirLabel: 'RIR 1–2 (Cerca del fallo)',
+      perceivedFocus: 'Músculo objetivo',
       result: null,
       errorMessage: null,
     };
+    expect(runningJob.checkIn.completed).toBe(true);
+    expect(runningJob.frozenTrimRange?.start).toBe(10);
+    expect(runningJob.frozenTrimRange?.end).toBe(32);
+    expect(computeRelativePlayerClock(10, 10, 32).relTime).toBe(0);
+    expect(computeRelativePlayerClock(32, 10, 32).relTime).toBe(22);
     const runningHtml = renderToStaticMarkup(
       React.createElement(FloatingVideoAnalysisPill, {
         job: runningJob,
@@ -247,5 +259,8 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(modalSrc).toContain('{isSuperUser && showLeverArms && (');
     expect(modalSrc).not.toContain('Cadera: ${Math.round(currentFrame?.angles?.hip ?? 120)}°');
     expect(modalSrc).not.toContain('Codo: ${Math.round(currentFrame?.angles?.elbow ?? 90)}°');
+    expect(modalSrc).toContain('bg-[#F59E0B]');
+    expect(modalSrc).toContain('bg-[#38BDF8]');
+    expect(modalSrc).toContain('qJob.checkIn?.completed');
   });
 });

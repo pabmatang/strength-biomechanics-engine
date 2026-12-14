@@ -90,13 +90,13 @@ def smooth_1d_savgol(
         if len(active_idxs) >= 5:
             arr = np.interp(np.arange(n), active_idxs, arr[active_idxs])
 
-    med_win = max(3, int(round(0.35 * effective_fps)))
+    med_win = max(3, int(round(0.30 * effective_fps)))
     if med_win % 2 == 0:
         med_win += 1
     if n >= med_win and med_win >= 3:
         arr = scipy.signal.medfilt(arr, kernel_size=med_win)
 
-    sg_win = max(5, int(round(0.45 * effective_fps)))
+    sg_win = max(5, int(round(0.40 * effective_fps)))
     if sg_win % 2 == 0:
         sg_win += 1
     sg_win = min(sg_win, n if n % 2 == 1 else n - 1)
@@ -266,70 +266,59 @@ def count_reps_sliding_window(
     pca_seg = pca_smooth[valid_start : valid_end + 1]
     norm_seg = np.clip((pca_seg - p5) / max(1e-6, norm_scale), 0.0, 1.5)
 
-    prom = 0.35 if heavy_compound else 0.20
-    min_dist = max(int(round(1.2 * effective_fps)), 10) if heavy_compound else max(3, int(round(0.65 * effective_fps)))
-    pad_w = min(4, len(norm_seg) - 1)
-    norm_pad = np.pad(norm_seg, pad_width=pad_w, mode="reflect") if pad_w >= 1 else norm_seg
+    # Schmitt Trigger two-threshold hysteresis detector on normalized [0, 1] signal
+    LOW_THRESH = 0.35
+    HIGH_THRESH = 0.65
 
-    pk_pad, _ = scipy.signal.find_peaks(norm_pad, prominence=prom, distance=min_dist)
-    vl_pad, _ = scipy.signal.find_peaks(-norm_pad, prominence=prom, distance=min_dist)
-    pk_list = sorted(set(valid_start + max(0, min(len(norm_seg) - 1, int(x) - pad_w)) for x in pk_pad))
-    vl_list = sorted(set(valid_start + max(0, min(len(norm_seg) - 1, int(x) - pad_w)) for x in vl_pad))
+    extrema: List[Tuple[int, str, float]] = []
+    state: Optional[str] = None
+    low_min_i = 0
+    low_min_v = float("inf")
+    high_max_i = 0
+    high_max_v = float("-inf")
 
-    if len(pk_list) >= 1 and not any(v < pk_list[0] for v in vl_list):
-        start_val = float(pca_smooth[valid_start])
-        pk0_val = float(pca_smooth[pk_list[0]])
-        if pk0_val - start_val >= 0.25 * norm_scale:
-            v0 = valid_start + int(np.argmin(pca_smooth[valid_start : pk_list[0] + 1]))
-            if float(pk0_val - pca_smooth[v0]) >= 0.18 * norm_scale:
-                vl_list = [v0] + vl_list
+    for i_seg, v_norm in enumerate(norm_seg):
+        v = float(v_norm)
+        if state is None:
+            if v < LOW_THRESH:
+                state = "LOW"
+                low_min_i = i_seg
+                low_min_v = v
+            elif v > HIGH_THRESH:
+                state = "HIGH"
+                high_max_i = i_seg
+                high_max_v = v
+            continue
 
-    if len(vl_list) >= 1 and not any(p > vl_list[-1] for p in pk_list):
-        search_sl = slice(vl_list[-1], valid_end + 1)
-        pe = vl_list[-1] + int(np.argmax(pca_smooth[search_sl]))
-        if float(pca_smooth[pe] - pca_smooth[vl_list[-1]]) >= 0.18 * norm_scale:
-            pk_list.append(pe)
+        if state == "HIGH":
+            if v > high_max_v:
+                high_max_v = v
+                high_max_i = i_seg
+            if v < LOW_THRESH:
+                p_idx = valid_start + high_max_i
+                extrema.append((p_idx, "peak", float(pca_smooth[p_idx])))
+                state = "LOW"
+                low_min_i = i_seg
+                low_min_v = v
+        elif state == "LOW":
+            if v < low_min_v:
+                low_min_v = v
+                low_min_i = i_seg
+            if v > HIGH_THRESH:
+                v_idx = valid_start + low_min_i
+                extrema.append((v_idx, "valley", float(pca_smooth[v_idx])))
+                state = "HIGH"
+                high_max_i = i_seg
+                high_max_v = v
 
-    extrema = _collapse_alternating_extrema(pk_list, vl_list, pca_smooth)
+    if state == "HIGH" and any(kind == "valley" for _, kind, _ in extrema):
+        p_idx = valid_start + high_max_i
+        extrema.append((p_idx, "peak", float(pca_smooth[p_idx])))
+    elif state == "LOW" and any(kind == "peak" for _, kind, _ in extrema):
+        v_idx = valid_start + low_min_i
+        extrema.append((v_idx, "valley", float(pca_smooth[v_idx])))
+
     reject_counts: Dict[str, int] = {}
-
-    # Anti-subdivision filter: iteratively merge/prune micro-cycles caused by occlusion ripples
-    if len(extrema) >= 4:
-        pair_amps = [abs(float(extrema[k + 1][2]) - float(extrema[k][2])) for k in range(len(extrema) - 1)]
-        ref_amp_ex = float(np.percentile(pair_amps, 75)) if pair_amps else 0.0
-        min_excursion = 0.45 * ref_amp_ex
-        changed = True
-        while changed and len(extrema) >= 4:
-            changed = False
-            for k in range(len(extrema) - 1):
-                idx_a, kind_a, val_a = extrema[k]
-                idx_b, kind_b, val_b = extrema[k + 1]
-                exc = abs(float(val_b) - float(val_a))
-                dt_pair = float(timestamps[idx_b] - timestamps[idx_a])
-                is_micro_amp = ref_amp_ex > 1e-6 and exc < min_excursion
-                is_micro_dur = heavy_compound and dt_pair < 0.75
-                if is_micro_amp or is_micro_dur:
-                    if 0 < k and (k + 1) < (len(extrema) - 1):
-                        extrema = extrema[:k] + extrema[k + 2 :]
-                        reason_k = "merged_micro_amp" if is_micro_amp else "merged_micro_dur"
-                        reject_counts[reason_k] = reject_counts.get(reason_k, 0) + 1
-                        changed = True
-                        break
-                    elif k == 0:
-                        extrema = extrema[1:]
-                        reject_counts["merged_leading_micro"] = reject_counts.get("merged_leading_micro", 0) + 1
-                        changed = True
-                        break
-                    else:
-                        extrema = extrema[:-1]
-                        reject_counts["merged_trailing_micro"] = reject_counts.get("merged_trailing_micro", 0) + 1
-                        changed = True
-                        break
-            if changed:
-                p_rem = [idx for idx, kind, _ in extrema if kind == "peak"]
-                v_rem = [idx for idx, kind, _ in extrema if kind == "valley"]
-                extrema = _collapse_alternating_extrema(p_rem, v_rem, pca_smooth)
-
     collapsed_pks = [idx for idx, kind, _ in extrema if kind == "peak"]
     collapsed_vls = [idx for idx, kind, _ in extrema if kind == "valley"]
 
@@ -344,7 +333,7 @@ def count_reps_sliding_window(
             if amp_rep < 0.18 * norm_scale:
                 reject_counts["amp_low"] = reject_counts.get("amp_low", 0) + 1
                 continue
-            if conc_dur < 0.25 or conc_dur > 6.5:
+            if conc_dur < 0.25 or conc_dur > 7.5:
                 reject_counts["dur_out_of_range"] = reject_counts.get("dur_out_of_range", 0) + 1
                 continue
 
@@ -362,29 +351,16 @@ def count_reps_sliding_window(
                 else:
                     sf = vf
             ecc_dur = float(timestamps[vf] - timestamps[sf])
-            if ecc_dur > 6.5:
+            if ecc_dur > 7.5:
                 sf = max(sf, vf - int(round(4.0 * effective_fps)))
             cand_windows.append((sf, vf, pf, amp_rep, has_prev_peak))
 
     rep_windows: List[Tuple[int, int, int]] = []
     if cand_windows:
-        ref_amp = float(np.percentile([w[3] for w in cand_windows], 75))
-        full_cycle_durs = [
-            float(timestamps[w[2]] - timestamps[w[0]])
-            for w in cand_windows
-            if w[4] and w[2] > w[0]
-        ]
-        median_cycle_s = float(np.median(full_cycle_durs)) if len(full_cycle_durs) >= 4 else 0.0
         for (sf, vf, pf, amp, has_prev_peak) in cand_windows:
-            cycle_dur = float(timestamps[pf] - timestamps[sf]) if pf > sf else float(timestamps[pf] - timestamps[vf])
-            if amp < (0.45 if heavy_compound else 0.30) * ref_amp:
-                reject_counts["below_ref_amp"] = reject_counts.get("below_ref_amp", 0) + 1
-                continue
-            if has_prev_peak and heavy_compound and cycle_dur < 1.5 and len(cand_windows) >= 2:
-                reject_counts["cycle_lt_1_5s"] = reject_counts.get("cycle_lt_1_5s", 0) + 1
-                continue
-            if has_prev_peak and len(full_cycle_durs) >= 4 and median_cycle_s > 0.0 and cycle_dur < 0.40 * median_cycle_s:
-                reject_counts["cycle_lt_40pct_median"] = reject_counts.get("cycle_lt_40pct_median", 0) + 1
+            total_cycle_dur = float(timestamps[pf] - timestamps[sf]) if pf > sf else float(timestamps[pf] - timestamps[vf])
+            if has_prev_peak and total_cycle_dur < 0.85:
+                reject_counts["cycle_lt_0_85s"] = reject_counts.get("cycle_lt_0_85s", 0) + 1
                 continue
             rep_windows.append((sf, vf, pf))
 

@@ -15,6 +15,12 @@ export type PerceivedFocusOption =
   | 'Molestia articular'
   | null;
 
+export interface BackgroundCheckInState {
+  completed: boolean;
+  subjectiveRir: string | null;
+  perceivedMuscle: PerceivedFocusOption;
+}
+
 export interface BackgroundVideoAnalysisJob {
   id: string;
   status: BackgroundJobStatus;
@@ -26,7 +32,10 @@ export interface BackgroundVideoAnalysisJob {
   loadType: string;
   fileName: string;
   videoObjectUrl: string;
+  trimmedBlobUrl: string | null;
   trimRange: FrozenTrimRange | null;
+  frozenTrimRange: FrozenTrimRange | null;
+  checkIn: BackgroundCheckInState;
   perceivedRir: number | null;
   perceivedRirLabel: string | null;
   perceivedFocus: PerceivedFocusOption;
@@ -53,6 +62,7 @@ interface VideoAnalysisQueueContextValue {
   retryLastJob: () => Promise<BiomechanicsAnalysisResponse | null>;
   dismissJob: () => void;
   updateCheckIn: (patch: {
+    completed?: boolean;
     perceivedRir?: number | null;
     perceivedRirLabel?: string | null;
     perceivedFocus?: PerceivedFocusOption;
@@ -71,6 +81,14 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
     activeRunIdRef.current = runId;
     lastParamsRef.current = params;
 
+    const boundedStart = Math.max(0, params.trimRange.start);
+    const boundedEnd = Math.max(boundedStart + 0.1, Math.min(params.trimRange.end, boundedStart + 40.0));
+    const boundedTrim: FrozenTrimRange = {
+      start: boundedStart,
+      end: boundedEnd,
+      duration: Math.max(0.1, boundedEnd - boundedStart),
+    };
+
     setJob({
       id: runId,
       status: params.shouldCompress ? 'compressing' : 'analyzing',
@@ -84,7 +102,14 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
       loadType: params.loadType,
       fileName: params.sourceFile.name,
       videoObjectUrl: params.videoObjectUrl,
-      trimRange: params.trimRange,
+      trimmedBlobUrl: null,
+      trimRange: boundedTrim,
+      frozenTrimRange: boundedTrim,
+      checkIn: {
+        completed: false,
+        subjectiveRir: null,
+        perceivedMuscle: null,
+      },
       perceivedRir: null,
       perceivedRirLabel: null,
       perceivedFocus: null,
@@ -126,7 +151,7 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
         );
         if (activeRunIdRef.current !== runId) return null;
         uploadBlob = compressedBlob;
-        sendRange = { startTime: 0, endTime: params.trimRange.duration };
+        sendRange = { startTime: 0, endTime: boundedTrim.duration };
       }
 
       if (activeRunIdRef.current !== runId) return null;
@@ -206,11 +231,27 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
 
   const updateCheckIn = useCallback(
     (patch: {
+      completed?: boolean;
       perceivedRir?: number | null;
       perceivedRirLabel?: string | null;
       perceivedFocus?: PerceivedFocusOption;
     }) => {
-      setJob((prev) => (prev ? { ...prev, ...patch } : prev));
+      setJob((prev) => {
+        if (!prev) return prev;
+        const nextRirLabel =
+          patch.perceivedRirLabel !== undefined ? patch.perceivedRirLabel : prev.perceivedRirLabel;
+        const nextFocus =
+          patch.perceivedFocus !== undefined ? patch.perceivedFocus : prev.perceivedFocus;
+        return {
+          ...prev,
+          ...patch,
+          checkIn: {
+            completed: patch.completed !== undefined ? patch.completed : prev.checkIn.completed,
+            subjectiveRir: nextRirLabel ?? prev.checkIn.subjectiveRir,
+            perceivedMuscle: nextFocus ?? prev.checkIn.perceivedMuscle,
+          },
+        };
+      });
     },
     []
   );

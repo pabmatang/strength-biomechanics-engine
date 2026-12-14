@@ -4002,8 +4002,8 @@ def process_kinematics(
             end_frame = p + end_offset
             bottom_frame = p
 
-        # Reject reps spanning a camera scene cut
-        if any(is_scene_cut[f] for f in range(start_frame, min(end_frame + 1, n_frames))):
+        # Reject reps spanning an interior camera scene cut (ignore entry transition at start_frame)
+        if any(is_scene_cut[f] for f in range(start_frame + 1, min(end_frame + 1, n_frames))):
             rep_debug_stats["rejected_rep_reasons"].append(f"scene_cut_rep_{rep_idx}")
             continue
 
@@ -4967,7 +4967,7 @@ def process_kinematics(
         alignment_frames = []
         radiography_payload = None
     elif _hybrid_tech_audit is not None:
-        def _vlm_metrics_dict(ev) -> Dict[str, Any]:
+        def _vlm_metrics_dict(ev, f_idx_fallback: int) -> Dict[str, Any]:
             out_m: Dict[str, Any] = {}
             if is_upper_body:
                 if ev.elbow_angle is not None:
@@ -4983,6 +4983,8 @@ def process_kinematics(
                     out_m["hip_deg"] = int(ev.hip_angle)
                 if ev.knee_angle is not None:
                     out_m["knee_deg"] = int(ev.knee_angle)
+                elif f_idx_fallback < len(clean_kn):
+                    out_m["knee_deg"] = max(105, min(180, int(round(float(clean_kn[f_idx_fallback])))))
                 if ev.torso_inclination is not None:
                     out_m["torso_deg"] = int(ev.torso_inclination)
             return out_m
@@ -4997,7 +4999,7 @@ def process_kinematics(
                 "label": "Máxima Tensión",
                 "timestamp_sec": _ts_s_v,
                 "status": _hybrid_tech_audit.stretch_alignment.status,
-                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.stretch_alignment),
+                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.stretch_alignment, f_stretch),
                 "clinical_note": _hybrid_tech_audit.stretch_alignment.clinical_note,
                 "snapshot_b64": snapshot_stretch_b64,
                 "joints": joints_stretch,
@@ -5008,7 +5010,7 @@ def process_kinematics(
                 "label": "Contracción / Bloqueo",
                 "timestamp_sec": _ts_p_v,
                 "status": _hybrid_tech_audit.peak_alignment.status,
-                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.peak_alignment),
+                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.peak_alignment, f_peak),
                 "clinical_note": _hybrid_tech_audit.peak_alignment.clinical_note,
                 "snapshot_b64": snapshot_peak_b64,
                 "joints": joints_peak,

@@ -93,7 +93,7 @@ import {
 import { sendVideoTelemetry, TelemetryAnalysisResponse, VideoTelemetryPayload } from '../utils/api';
 import { ErrorBoundary } from './ErrorBoundary';
 
-export const MAX_ANALYSIS_CLIP_SECONDS = 60.0;
+export const MAX_ANALYSIS_CLIP_SECONDS = 40.0;
 
 /**
  * 7-stimulating-reps window model for effective hypertrophy volume.
@@ -862,13 +862,35 @@ const SingleSnapshotCanvas: React.FC<{
               : 'Brazo Momento (Gravedad):\u00A0'}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono font-black text-amber-300">
-            {leverInfo?.ratioText || (() => {
-              const { joint1, joint2 } = getLeverJointLabels(exerciseType, isUpperBody);
-              return `${joint1}: 70% · ${joint2}: 30%`;
-            })()}
-          </span>
+        <div className="flex items-center gap-2.5 flex-wrap justify-end">
+          {backendLeverPct?.tension_minimal ? (
+            <span className="font-mono font-black text-emerald-300">
+              {backendLeverPct.label || 'Tensión mínima (carga alineada sobre el eje)'}
+            </span>
+          ) : (() => {
+            const { joint1, joint2 } = getLeverJointLabels(exerciseType, isUpperBody);
+            const p1 = backendLeverPct?.primary_pct != null ? Math.round(backendLeverPct.primary_pct) : null;
+            const p2 = backendLeverPct?.secondary_pct != null ? Math.round(backendLeverPct.secondary_pct) : null;
+            if (p1 !== null && p2 !== null) {
+              return (
+                <>
+                  <span className="inline-flex items-center gap-1 font-mono font-black text-[#F59E0B]">
+                    <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                    <span>{joint1}: {p1}%</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono font-black text-[#38BDF8]">
+                    <span className="w-2 h-2 rounded-full bg-[#38BDF8]" />
+                    <span>{joint2}: {p2}%</span>
+                  </span>
+                </>
+              );
+            }
+            return (
+              <span className="font-mono font-black text-amber-300">
+                {leverInfo?.ratioText || `${joint1}: 70% · ${joint2}: 30%`}
+              </span>
+            );
+          })()}
         </div>
       </div>
     </div>
@@ -1319,26 +1341,41 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       setUploadedVideoUrl(qJob.videoObjectUrl);
       setUploadedFileName(qJob.fileName);
     }
-    if (qJob.trimRange) {
-      setFrozenTrimRange(qJob.trimRange);
-      frozenTrimRangeRef.current = qJob.trimRange;
-      setTrimStart(qJob.trimRange.start);
-      setTrimEnd(qJob.trimRange.end);
+    const qTrim = qJob.frozenTrimRange || qJob.trimRange;
+    if (qTrim) {
+      setFrozenTrimRange(qTrim);
+      frozenTrimRangeRef.current = qTrim;
+      setTrimStart(qTrim.start);
+      setTrimEnd(qTrim.end);
+    }
+    if (qJob.checkIn?.completed) {
+      setCheckInStep(2);
+      checkInStepRef.current = 2;
+      setPerceivedRir(qJob.perceivedRir);
+      setPerceivedRirLabel(qJob.checkIn.subjectiveRir || qJob.perceivedRirLabel);
+      setPerceivedFocus(qJob.checkIn.perceivedMuscle || qJob.perceivedFocus);
+      setBackendReadyWhileCheckIn(false);
     }
     setPipelineProgress(qJob.progress);
     setPipelineMessage(qJob.stageMessage);
     if (qJob.status === 'compressing' || qJob.status === 'analyzing') {
       setPipelineState(qJob.status);
     } else if (qJob.status === 'completed' && qJob.result) {
-      setAnalysisData(qJob.result);
-      setRepCount(qJob.result.total_reps);
-      setPipelineState('ready');
-      setPipelineProgress(100);
-      setPipelineMessage('');
-      setBackendReadyWhileCheckIn(false);
-      pendingAnalysisResultRef.current = null;
-      setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
-      setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
+      if (qJob.checkIn?.completed || checkInStepRef.current >= 2) {
+        setAnalysisData(qJob.result);
+        setRepCount(qJob.result.total_reps);
+        setPipelineState('ready');
+        setPipelineProgress(100);
+        setPipelineMessage('');
+        setBackendReadyWhileCheckIn(false);
+        pendingAnalysisResultRef.current = null;
+        setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
+        setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
+      } else {
+        pendingAnalysisResultRef.current = qJob.result;
+        setBackendReadyWhileCheckIn(true);
+        setPipelineProgress(100);
+      }
     } else if (qJob.status === 'error') {
       setPipelineState('error');
       setPipelineMessage(qJob.errorMessage || 'Error al conectar con el microservicio GPU.');
@@ -1742,6 +1779,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const finishCheckInAndShowResults = useCallback(() => {
     setCheckInStep(2);
     checkInStepRef.current = 2;
+    videoQueue?.updateCheckIn({ completed: true });
     if (pendingAnalysisResultRef.current) {
       const resData = pendingAnalysisResultRef.current;
       pendingAnalysisResultRef.current = null;
@@ -1751,8 +1789,10 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       setPipelineState('ready');
       setPipelineMessage('');
       setBackendReadyWhileCheckIn(false);
+      setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
+      setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
     }
-  }, []);
+  }, [videoQueue]);
 
   // Launch Analysis on the chosen trimmed range (fast server-side ffmpeg trim, no slow browser re-encode)
   const handleStartAnalysis = async () => {
@@ -1818,15 +1858,21 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
           shouldCompress: file.size > 25 * 1024 * 1024,
         });
         if (!qResult) return;
-        setAnalysisData(qResult);
-        setRepCount(qResult.total_reps);
-        setPipelineState('ready');
-        setPipelineMessage('');
-        setPipelineProgress(100);
-        setBackendReadyWhileCheckIn(false);
-        pendingAnalysisResultRef.current = null;
-        setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
-        setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
+        if (checkInStepRef.current < 2) {
+          pendingAnalysisResultRef.current = qResult;
+          setBackendReadyWhileCheckIn(true);
+          setPipelineProgress(100);
+        } else {
+          setAnalysisData(qResult);
+          setRepCount(qResult.total_reps);
+          setPipelineState('ready');
+          setPipelineMessage('');
+          setPipelineProgress(100);
+          setBackendReadyWhileCheckIn(false);
+          pendingAnalysisResultRef.current = null;
+          setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
+          setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
+        }
       } else {
         if (file.size > 25 * 1024 * 1024) {
           setPipelineState('compressing');
@@ -2383,7 +2429,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     : { relTime: Math.max(0, videoCurrentTime), trimDuration: videoDuration > 0 ? videoDuration : MAX_ANALYSIS_CLIP_SECONDS };
   const effectiveTotalDuration = playerTrimDuration;
   const scrubberProgress = effectiveTotalDuration > 0
-    ? Math.min(100, Math.max(0, (Math.min(videoCurrentTime, effectiveTotalDuration) / effectiveTotalDuration) * 100))
+    ? Math.min(100, Math.max(0, (playerRelTime / effectiveTotalDuration) * 100))
     : 0;
 
   const UPPER_BODY_EXERCISES = [
@@ -3141,6 +3187,15 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       }
                       return;
                     }
+                    if (frozenTrimRangeRef.current) {
+                      const r = frozenTrimRangeRef.current;
+                      const clampedStart = Math.max(0, Math.min(dur, r.start));
+                      const clampedEnd = Math.max(clampedStart + 0.1, Math.min(dur, r.end, clampedStart + MAX_ANALYSIS_CLIP_SECONDS));
+                      setTrimStart(clampedStart);
+                      setTrimEnd(clampedEnd);
+                      safeSeekVideo(clampedStart);
+                      return;
+                    }
                     setTrimStart(0);
                     const end = Math.min(dur, MAX_ANALYSIS_CLIP_SECONDS);
                     setTrimEnd(end);
@@ -3288,6 +3343,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               setPerceivedRirLabel(opt.label);
                               setCheckInStep(1);
                               checkInStepRef.current = 1;
+                              videoQueue?.updateCheckIn({ perceivedRir: opt.val, perceivedRirLabel: opt.label });
                             }}
                             className="py-3 px-3 rounded-xl bg-slate-900/95 hover:bg-cyan-600/20 border border-slate-700 hover:border-cyan-400 text-xs font-bold text-slate-100 transition active:scale-95"
                           >
@@ -3311,6 +3367,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                             type="button"
                             onClick={() => {
                               setPerceivedFocus(opt);
+                              videoQueue?.updateCheckIn({ perceivedFocus: opt, completed: true });
                               finishCheckInAndShowResults();
                             }}
                             className="py-3 px-3 rounded-xl bg-slate-900/95 hover:bg-purple-600/20 border border-slate-700 hover:border-purple-400 text-xs font-bold text-slate-100 transition active:scale-95"
@@ -3502,7 +3559,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         </button>
                       )}
                       <span className="text-slate-400 font-mono">
-                        {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 60s)
+                        {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 40s)
                       </span>
                     </div>
                   </div>

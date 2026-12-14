@@ -58,8 +58,10 @@ class FrameAlignmentEvalSchema(BaseModel):
 
 class FrameLeverAnchorsSchema(BaseModel):
     load_point: AnchorPointSchema
-    primary_joint: AnchorPointSchema
+    primary_joint: Optional[AnchorPointSchema] = None
     secondary_joint: Optional[AnchorPointSchema] = None
+    hip_joint: Optional[AnchorPointSchema] = None
+    knee_joint: Optional[AnchorPointSchema] = None
     tension_minimal: bool = False
     moment_arm_split: List[MomentArmSplitItem] = Field(default_factory=list)
 
@@ -405,7 +407,7 @@ REGLAS OBLIGATORIAS:
    - El ángulo de cadera (hip_angle) es el ángulo interno entre la línea del torso (hombro–cadera) y el fémur (cadera–rodilla): de pie erguido es ~170°–180° y en el fondo de un RDL con el torso casi paralelo al suelo es ~65°–95° (no ~110°).
 2. REGLAS BIOMECÁNICAS POR PATRÓN:
    - PESO MUERTO RUMANO / BISAGRA (romanian_deadlift, deadlift):
-     * Aunque el disco cubra la rótula, calcula SIEMPRE el knee_angle real proyectando la línea visible del fémur (desde la cadera/glúteo) y la línea visible de la tibia (desde el tobillo/espinilla). NO devuelvas null si se ven muslo y espinilla.
+     * Aunque el disco cubra la rótula, calcula SIEMPRE el knee_angle real proyectando la línea visible del fémur (desde la cadera/glúteo) y la línea visible de la tibia (desde el tobillo/espinilla). En romanian_deadlift, deadlift, squat e hip_thrust, knee_angle es OBLIGATORIO (nunca null) siempre que muslo y espinilla sean visibles.
      * NO asumas piernas rígidas solo porque el torso esté horizontal. Evalúa con rigor cuánta flexión real hay en knee_angle en Imagen 1 (Fondo):
        - >= 160° (piernas casi rectas / semirrígidas, flexión <= 20°): primary_muscle = "Isquiosurales (Femoral)". Nunca recomiendes "reducir flexión de rodilla".
        - <= 150° (flexión moderada-notable, flexión >= 30°, muslo claramente inclinado hacia delante y tibia vertical): primary_muscle = "Glúteo Mayor" (la flexión de rodilla acorta distalmente los isquios y desplaza la mayor demanda mecánica al glúteo mayor).
@@ -421,8 +423,10 @@ REGLAS OBLIGATORIAS:
      * Adapta tu vocabulario al equipamiento visible en las fotos (si ves barra olímpica di "la barra"; si ves mancuernas di "las mancuernas"; si es máquina di "la máquina").
 3. ANTI-DUPLICACIÓN EN SINERGISTAS:
    - PROHIBIDO repetir primary_muscle (ni variantes con la misma raíz) dentro de synergists.
-4. COORDENADAS [0..1000]:
-   - Para stretch_lever y peak_lever devuelve coordenadas normalizadas [0..1000] de load_point (barra/agarre/carga), primary_joint (articulación principal) y secondary_joint (secundaria), junto a moment_arm_split coherente.
+4. COORDENADAS [0..1000] (formato estricto {x, y}, donde x=0 izquierda..1000 derecha, y=0 arriba..1000 abajo):
+   - Para stretch_lever y peak_lever devuelve load_point (barra/agarre/carga) en coordenadas [0..1000].
+   - En tren inferior / bisagra (romanian_deadlift, deadlift, squat, hip_thrust, leg_press): rellena SIEMPRE hip_joint (cadera, siempre más arriba con menor y) y knee_joint (rodilla, siempre más abajo con mayor y), además de primary_joint=hip_joint y secondary_joint=knee_joint.
+   - En tren superior: rellena primary_joint y secondary_joint.
 5. CUES BREVES:
    - Devuelve máximo 2-3 cues concretos basados únicamente en lo observable en las 2 imágenes."""
 
@@ -459,6 +463,46 @@ def _dedupe_synergists(primary_muscle: str, synergists: List[SynergistItemSchema
         seen.add(name_l)
         out.append(syn)
     return out
+
+
+def _normalize_lower_body_lever(
+    lever: FrameLeverAnchorsSchema,
+    is_lower_or_hinge: bool,
+) -> FrameLeverAnchorsSchema:
+    """
+    Enforce hip_y < knee_y (image coordinates: y grows downward) on lower-body/hinge frames
+    and recompute horizontal moment-arm percentages from validated hip/knee anchors.
+    """
+    hip_pt = lever.hip_joint or lever.primary_joint
+    knee_pt = lever.knee_joint or lever.secondary_joint
+    if not is_lower_or_hinge or hip_pt is None or knee_pt is None:
+        return lever
+
+    if hip_pt.y > knee_pt.y:
+        hip_pt, knee_pt = knee_pt, hip_pt
+
+    split_out = list(lever.moment_arm_split or [])
+    if not lever.tension_minimal:
+        d_hip = abs(int(lever.load_point.x) - int(hip_pt.x))
+        d_knee = abs(int(lever.load_point.x) - int(knee_pt.x))
+        tot = d_hip + d_knee
+        if tot > 0:
+            hip_pct = round(100.0 * float(d_hip) / float(tot), 1)
+            knee_pct = round(100.0 - hip_pct, 1)
+            split_out = [
+                MomentArmSplitItem(label="Isquios-Glúteo/Cadera", pct=hip_pct),
+                MomentArmSplitItem(label="Rodilla/Flexión", pct=knee_pct),
+            ]
+
+    return lever.model_copy(
+        update={
+            "hip_joint": hip_pt,
+            "knee_joint": knee_pt,
+            "primary_joint": hip_pt,
+            "secondary_joint": knee_pt,
+            "moment_arm_split": split_out,
+        }
+    )
 
 
 def analyze_technique_vlm(
@@ -529,11 +573,20 @@ def analyze_technique_vlm(
         else:
             prim_muscle = "Isquiosurales y Glúteo"
 
+    is_lower_hinge = any(
+        k in ex_id_l
+        for k in ("romanian_deadlift", "deadlift", "peso muerto", "squat", "sentadilla", "hip_thrust", "leg_press")
+    )
+    stretch_lever_norm = _normalize_lower_body_lever(parsed.stretch_lever, is_lower_hinge)
+    peak_lever_norm = _normalize_lower_body_lever(parsed.peak_lever, is_lower_hinge)
+
     cleaned_syns = _dedupe_synergists(prim_muscle, parsed.synergists)
     return parsed.model_copy(
         update={
             "stretch_alignment": stretch_san,
             "peak_alignment": peak_san,
+            "stretch_lever": stretch_lever_norm,
+            "peak_lever": peak_lever_norm,
             "primary_muscle": prim_muscle,
             "limiting_factor_reason": lim_reason,
             "synergists": cleaned_syns,
@@ -572,25 +625,30 @@ def render_moment_arm_overlay(
         )
 
     lp = _pt(lever.load_point)
-    pj = _pt(lever.primary_joint)
-    sj = _pt(lever.secondary_joint) if lever.secondary_joint is not None else None
+    hip_src = lever.hip_joint or lever.primary_joint
+    knee_src = lever.knee_joint or lever.secondary_joint
+    pj = _pt(hip_src) if hip_src is not None else lp
+    sj = _pt(knee_src) if knee_src is not None else None
 
-    # Dashed vertical plumb line through load_point (amber in RGB: 251, 191, 36)
+    # Dashed vertical plumb line through load_point (#FACC15 yellow in RGB: 250, 204, 21)
     dash_len, gap_len = 8, 6
     y_cur = 0
     while y_cur < h:
         y_end = min(h - 1, y_cur + dash_len)
-        cv2.line(img, (lp[0], y_cur), (lp[0], y_end), (251, 191, 36), 2, cv2.LINE_AA)
+        cv2.line(img, (lp[0], y_cur), (lp[0], y_end), (250, 204, 21), 2, cv2.LINE_AA)
         y_cur += dash_len + gap_len
 
     if not lever.tension_minimal:
-        cv2.line(img, pj, (lp[0], pj[1]), (34, 211, 238), 2, cv2.LINE_AA)
-        cv2.circle(img, pj, 5, (34, 211, 238), -1, cv2.LINE_AA)
-        cv2.circle(img, pj, 5, (255, 255, 255), 1, cv2.LINE_AA)
+        # Hip / primary joint: Orange/Amber (#F59E0B -> RGB 245, 158, 11)
+        if hip_src is not None:
+            cv2.line(img, pj, (lp[0], pj[1]), (245, 158, 11), 2, cv2.LINE_AA)
+            cv2.circle(img, pj, 5, (245, 158, 11), -1, cv2.LINE_AA)
+            cv2.circle(img, pj, 5, (255, 255, 255), 1, cv2.LINE_AA)
+        # Knee / secondary joint: Cyan (#38BDF8 -> RGB 56, 189, 248)
         if sj is not None:
-            cv2.line(img, sj, (lp[0], sj[1]), (52, 211, 153), 2, cv2.LINE_AA)
-            cv2.circle(img, sj, 4, (52, 211, 153), -1, cv2.LINE_AA)
-            cv2.circle(img, sj, 4, (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.line(img, sj, (lp[0], sj[1]), (56, 189, 248), 2, cv2.LINE_AA)
+            cv2.circle(img, sj, 5, (56, 189, 248), -1, cv2.LINE_AA)
+            cv2.circle(img, sj, 5, (255, 255, 255), 1, cv2.LINE_AA)
     else:
         lbl = "Carga alineada - Tension minima"
         font = cv2.FONT_HERSHEY_SIMPLEX
@@ -598,10 +656,10 @@ def render_moment_arm_overlay(
         x_box = max(6, (w - tw) // 2 - 8)
         y_box = max(8, h - th - 18)
         cv2.rectangle(img, (x_box, y_box), (x_box + tw + 16, y_box + th + 12), (10, 14, 24), -1)
-        cv2.rectangle(img, (x_box, y_box), (x_box + tw + 16, y_box + th + 12), (52, 211, 153), 1)
-        cv2.putText(img, lbl, (x_box + 8, y_box + th + 5), font, 0.45, (167, 243, 208), 1, cv2.LINE_AA)
+        cv2.rectangle(img, (x_box, y_box), (x_box + tw + 16, y_box + th + 12), (56, 189, 248), 1)
+        cv2.putText(img, lbl, (x_box + 8, y_box + th + 5), font, 0.45, (186, 230, 253), 1, cv2.LINE_AA)
 
-    cv2.circle(img, lp, 5, (251, 191, 36), -1, cv2.LINE_AA)
+    cv2.circle(img, lp, 5, (250, 204, 21), -1, cv2.LINE_AA)
     cv2.circle(img, lp, 5, (255, 255, 255), 1, cv2.LINE_AA)
 
     bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)

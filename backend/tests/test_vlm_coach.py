@@ -539,3 +539,77 @@ def test_vlm_rdl_142deg_knee_classifies_gluteo_mayor_with_coherent_reason():
     assert audit.primary_muscle == "Glúteo Mayor"
     assert audit.stretch_alignment.knee_angle == 142
     assert "glúteo" in audit.limiting_factor_reason.lower()
+
+
+def test_vlm_swaps_inverted_hip_knee_anchors_and_preserves_knee_angle():
+    from vlm_coach import analyze_technique_vlm
+
+    frames_rgb, timestamps, kps, boxes = _make_synthetic_rdl_clip(n_frames=90, fps=15.0)
+    # Deliberately invert hip_joint (y=750, lower in image) and knee_joint (y=540, higher in image)
+    inverted_tech = TechniqueAuditSchema(
+        stretch_alignment=FrameAlignmentEvalSchema(
+            status="optimal",
+            hip_angle=78,
+            knee_angle=164,
+            torso_inclination=72,
+            clinical_note="Bisagra estable.",
+        ),
+        peak_alignment=FrameAlignmentEvalSchema(
+            status="optimal",
+            hip_angle=176,
+            knee_angle=175,
+            torso_inclination=5,
+            clinical_note="Bloqueo erguido.",
+        ),
+        stretch_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=460, y=580),
+            hip_joint=AnchorPointSchema(x=465, y=750),   # inverted!
+            knee_joint=AnchorPointSchema(x=610, y=540),  # inverted!
+            tension_minimal=False,
+            moment_arm_split=[
+                MomentArmSplitItem(label="Isquios-Glúteo/Cadera", pct=20.0),
+                MomentArmSplitItem(label="Rodilla/Flexión", pct=80.0),
+            ],
+        ),
+        peak_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=470, y=490),
+            hip_joint=AnchorPointSchema(x=472, y=540),
+            knee_joint=AnchorPointSchema(x=468, y=740),
+            tension_minimal=True,
+            moment_arm_split=[],
+        ),
+        primary_muscle="Isquiosurales (Femoral)",
+        limiting_factor_reason="Máxima elongación de isquiosurales.",
+        synergists=[SynergistItemSchema(muscle_name="Glúteo Mayor", effective_set_credit=0.5)],
+        actionable_adjustments=["Barra pegada a las piernas."],
+        technique_cues=[],
+    )
+    mock_client = SimpleNamespace(
+        models=SimpleNamespace(
+            generate_content=lambda **kw: SimpleNamespace(text=inverted_tech.model_dump_json())
+        )
+    )
+    audit = analyze_technique_vlm(
+        stretch_frame_rgb=frames_rgb[20],
+        peak_frame_rgb=frames_rgb[40],
+        context={
+            "exercise_name": "Peso Muerto Rumano (Barra/Mancuernas)",
+            "exercise_type": "romanian_deadlift",
+            "machine_name": "Libre",
+            "equipment": "free_weight",
+            "catalog_primary_muscle": "Isquiosurales (Femoral)",
+            "total_reps": 3,
+            "avg_tempo_str": "2.0s-0.2s-2.0s",
+            "velocity_loss_pct": 15,
+            "estimated_rir": "2",
+            "camera_view": "lateral",
+        },
+        api_key="dummy-key",
+        client=mock_client,
+    )
+    assert audit.stretch_lever.hip_joint.y < audit.stretch_lever.knee_joint.y
+    assert audit.stretch_lever.hip_joint.x == 610
+    assert audit.stretch_lever.knee_joint.x == 465
+    # d_hip = |460 - 610| = 150, d_knee = |460 - 465| = 5 -> hip_pct >> knee_pct
+    assert audit.stretch_lever.moment_arm_split[0].pct > 90.0
+    assert 105 <= audit.stretch_alignment.knee_angle <= 180
