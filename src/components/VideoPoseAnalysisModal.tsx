@@ -1102,7 +1102,10 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
   // 2 Clean Biomechanical Analysis Views (Intensidad & Técnica)
   const [activeView, setActiveView] = useState<AnalysisView>('intensity');
-  const [showRepComparison, setShowRepComparison] = useState<boolean>(false);
+  const [accAlignmentOpen, setAccAlignmentOpen] = useState<boolean>(true);
+  const [accMomentOpen, setAccMomentOpen] = useState<boolean>(false);
+  const [accCuesOpen, setAccCuesOpen] = useState<boolean>(false);
+  const [accStimulusOpen, setAccStimulusOpen] = useState<boolean>(true);
   const [activeTimelineCue, setActiveTimelineCue] = useState<TimelineCue | null>(null);
   const [stimulusDisplayMode, setStimulusDisplayMode] = useState<'video' | 'snapshots'>('snapshots');
   const [activeSnapshotTab, setActiveSnapshotTab] = useState<'both' | 'stretch' | 'peak'>('both');
@@ -1128,7 +1131,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [targetReps, setTargetReps] = useState<number | undefined>(undefined);
   const [showAnthropometryModal, setShowAnthropometryModal] = useState<boolean>(false);
   const [showVolumeAuditModal, setShowVolumeAuditModal] = useState<boolean>(false);
-  const [showGhostSkeleton, setShowGhostSkeleton] = useState<boolean>(false);
   const [previousSessionData, setPreviousSessionData] = useState<any>(null);
 
   // Pipeline execution & analysis state
@@ -1807,11 +1809,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
             panOffset,
             showLeverArms,
             showCanvasText,
-            showGhost: showGhostSkeleton,
             previousSession: previousSessionData,
             exerciseId: resolvedExForCanvas,
             muscleGroupId: selectedMuscleGroupId,
-            showRepComparison,
             activeTimelineCue,
             alignmentChecks: analysisData?.alignment_and_discomfort?.checks
           });
@@ -1831,7 +1831,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       cancelled = true;
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
     };
-  }, [analysisData, activeView, zoom, panOffset, showLeverArms, showCanvasText, showGhostSkeleton, previousSessionData, selectedMuscleGroupId, selectedExerciseId, activeExercise, trimStart, trimEnd, showRepComparison, activeTimelineCue]);
+  }, [analysisData, activeView, zoom, panOffset, showLeverArms, showCanvasText, previousSessionData, selectedMuscleGroupId, selectedExerciseId, activeExercise, trimStart, trimEnd, activeTimelineCue]);
 
   /**
    * Surgical 1:1 Canvas Projection and Clean Visual Layer Separation
@@ -1846,11 +1846,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       panOffset: { x: number; y: number };
       showLeverArms: boolean;
       showCanvasText: boolean;
-      showGhost?: boolean;
       previousSession?: any;
       exerciseId: string;
       muscleGroupId?: string;
-      showRepComparison?: boolean;
       activeTimelineCue?: TimelineCue | null;
       alignmentChecks?: AlignmentCheck[];
     }
@@ -2042,49 +2040,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         }
       }
 
-      // Rep 1 vs Last Rep Trajectory Overlay
-      if (options.showRepComparison && analysisData?.rep_comparison) {
-        const r1 = analysisData.rep_comparison.rep1;
-        if (r1?.path_points && r1.path_points.length > 1) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = '#06B6D4';
-          ctx.lineWidth = 2.5;
-          r1.path_points.forEach((pt, idx) => {
-            const p = getPoint(pt);
-            if (idx === 0) ctx.moveTo(p.x, p.y);
-            else ctx.lineTo(p.x, p.y);
-          });
-          ctx.stroke();
-          ctx.restore();
-          const p1Start = getPoint(r1.path_points[0]);
-          if (p1Start.valid) {
-            drawPillTag(p1Start.x + 8, p1Start.y - 8, 'Rep #1 (100% ROM)', '#06B6D4', '#A5F3FC');
-          }
-        }
-
-        const rLast = analysisData.rep_comparison.last_rep;
-        if (rLast?.path_points && rLast.path_points.length > 1) {
-          ctx.save();
-          ctx.beginPath();
-          ctx.strokeStyle = '#F97316';
-          ctx.lineWidth = 2.5;
-          rLast.path_points.forEach((pt, idx) => {
-            const p = getPoint(pt);
-            if (idx === 0) ctx.moveTo(p.x, p.y);
-            else ctx.lineTo(p.x, p.y);
-          });
-          ctx.stroke();
-          ctx.restore();
-          const pLastEnd = getPoint(rLast.path_points[rLast.path_points.length - 1]);
-          if (pLastEnd.valid) {
-            const lastRomPct = (r1?.rom_px ?? 0) > 0 ? Math.round((rLast.rom_px / r1.rom_px) * 100) : 100;
-            drawPillTag(pLastEnd.x + 8, pLastEnd.y - 8, `Última Rep (${lastRomPct}% ROM)`, '#F97316', '#FDBA74');
-          }
-        }
-      }
-
       // Light context skeleton
       ctx.save();
       ctx.globalAlpha = 0.45;
@@ -2155,45 +2110,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
           ctx.stroke();
           drawPillTag(targetJ.x - 30, targetJ.y - 24, cue.badge, cue.type === 'critical' ? '#EF4444' : '#F59E0B', '#FEF08A');
         }
-      }
-    }
-
-    // Ghost session comparison overlay
-    if (options.showGhost && options.previousSession?.frames?.length > 0) {
-      const ghostFrames = options.previousSession.frames;
-      const totalDur = Math.max(0.1, (analysisData?.frames[analysisData.frames.length - 1]?.time || 1) - (analysisData?.frames[0]?.time || 0));
-      const curProg = Math.max(0, Math.min(1, (frame.time - (analysisData?.frames[0]?.time || 0)) / totalDur));
-      const gIdx = Math.min(ghostFrames.length - 1, Math.max(0, Math.floor(curProg * (ghostFrames.length - 1))));
-      const gFrame = ghostFrames[gIdx];
-      const gKp = gFrame?.keypoints_norm;
-
-      if (gKp) {
-        const gSh = { x: px(gKp.shoulder?.x ?? 0.5), y: py(gKp.shoulder?.y ?? 0.5) };
-        const gEl = { x: px(gKp.elbow?.x ?? 0.5), y: py(gKp.elbow?.y ?? 0.5) };
-        const gWr = { x: px(gKp.wrist?.x ?? 0.5), y: py(gKp.wrist?.y ?? 0.5) };
-        const gHp = { x: px(gKp.hip?.x ?? 0.5), y: py(gKp.hip?.y ?? 0.5) };
-        const gKn = { x: px(gKp.knee?.x ?? 0.5), y: py(gKp.knee?.y ?? 0.5) };
-        const gAk = { x: px(gKp.ankle?.x ?? 0.5), y: py(gKp.ankle?.y ?? 0.5) };
-
-        ctx.save();
-        ctx.strokeStyle = 'rgba(34, 211, 238, 0.45)';
-        ctx.lineWidth = 2.0;
-        ctx.setLineDash([4, 4]);
-
-        if (isUpperBody) {
-          ctx.beginPath();
-          ctx.moveTo(gSh.x, gSh.y);
-          ctx.lineTo(gEl.x, gEl.y);
-          ctx.lineTo(gWr.x, gWr.y);
-          ctx.stroke();
-        } else {
-          ctx.beginPath();
-          ctx.moveTo(gHp.x, gHp.y);
-          ctx.lineTo(gKn.x, gKn.y);
-          ctx.lineTo(gAk.x, gAk.y);
-          ctx.stroke();
-        }
-        ctx.restore();
       }
     }
 
@@ -2850,14 +2766,25 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     return `${me}s-${mp}s-${mc}s`;
   }, [analysisData]);
 
-  // 1-line compact executive summary bar above the 4 tabs
+  // Single source of truth for primary muscle across header, exercise card & stimulus block
+  const unifiedPrimaryMuscle = useMemo(() => {
+    const stim = analysisData?.stimulus_and_specificity;
+    return (
+      catalogMachine?.muscleGroupLabel ||
+      activeMuscleGroup?.name ||
+      stim?.limiting_factor?.muscle_name ||
+      stim?.target_muscle ||
+      formatMuscleTarget(activeExercise.targetMuscle) ||
+      'Objetivo'
+    );
+  }, [catalogMachine, activeMuscleGroup, analysisData, activeExercise]);
+
+  // 1-line compact executive summary bar above the 2 tabs (hidden when insufficient)
   const executiveSummaryBar = useMemo(() => {
-    if (!analysisData || analysisData.total_reps <= 0) return null;
+    if (!analysisData || analysisData.analysis_quality === 'insufficient' || analysisData.total_reps <= 0) return null;
     const tempoStr = unifiedTempoStr;
 
     const rirVal = analysisData.intensity_audit?.rir_estimated ?? analysisData.intensity_metrics?.exact_rir ?? '2';
-    const stim = analysisData.stimulus_and_specificity;
-    const limitingMuscle = stim?.limiting_factor?.muscle_name || stim?.target_muscle || formatMuscleTarget(activeExercise.targetMuscle) || 'Objetivo';
     const { factor } = calculateStimulatingSetFactor(analysisData.total_reps, rirVal);
     const effectiveCredit = 1.0 * factor;
 
@@ -2872,11 +2799,11 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
           <span className="text-slate-600">·</span>
           <span className="text-amber-400 font-bold">RIR {rirVal}</span>
           <span className="text-slate-600">·</span>
-          <span className="text-purple-300 font-bold">+{effectiveCredit.toFixed(2)} {limitingMuscle}</span>
+          <span className="text-purple-300 font-bold">+{effectiveCredit.toFixed(2)} {unifiedPrimaryMuscle}</span>
         </div>
       </div>
     );
-  }, [analysisData, activeExercise]);
+  }, [analysisData, unifiedPrimaryMuscle, unifiedTempoStr]);
 
   // 2 Clean Commercial Biomechanical View Switcher Buttons
   const viewTabs: { id: AnalysisView; label: string; sub: string; icon: any }[] = [
@@ -3022,27 +2949,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   {showLeverArms ? <Eye className="w-3.5 h-3.5 text-cyan-300" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
                   <span>{showLeverArms ? 'Detalles: ON' : 'Detalles: OFF'}</span>
                 </button>
-
-                {/* Ghost Skeleton Toggle (bidirectionally synced with Rep 1 Comparison) */}
-                {(previousSessionData || analysisData?.rep_comparison) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextOn = !(showGhostSkeleton || showRepComparison);
-                      setShowGhostSkeleton(nextOn);
-                      setShowRepComparison(nextOn);
-                    }}
-                    className={`px-2.5 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1.5 transition active:scale-95 ${
-                      (showGhostSkeleton || showRepComparison)
-                        ? 'bg-cyan-500/25 text-cyan-300 border-cyan-400/50 shadow-sm shadow-cyan-500/20'
-                        : 'bg-slate-950/80 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
-                    }`}
-                    title={(showGhostSkeleton || showRepComparison) ? 'Ocultar Fantasma (Rep 1 / Sesión Anterior)' : 'Mostrar Fantasma (Rep 1 / Sesión Anterior)'}
-                  >
-                    <span>👻</span>
-                    <span>{(showGhostSkeleton || showRepComparison) ? 'Fantasma: ON' : 'Fantasma: OFF'}</span>
-                  </button>
-                )}
               </div>
             </div>
 
@@ -3392,18 +3298,15 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       : (currentFrame?.phase || 'IDLE')}
                   </span>
                   {activeView === 'intensity' ? (
-                    <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 text-cyan-200 text-[10px] font-mono font-bold shadow-md">
-                      {(() => {
-                        const loss = Math.round(
-                          analysisData?.intensity_audit?.velocity_loss_pct ??
-                          analysisData?.intensity_metrics?.velocity_loss_pct ??
-                          0
-                        );
-                        const relVelPct = Math.max(0, Math.min(100, 100 - Math.max(0, loss)));
-                        const repNum = currentFrame?.rep_number && currentFrame.rep_number > 0 ? currentFrame.rep_number : (analysisData?.total_reps ?? 1);
-                        return `Rep #${repNum} · ${relVelPct}% vel.`;
-                      })()}
-                    </span>
+                    currentFrame && currentFrame.rep_number > 0 ? (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-cyan-500/40 text-cyan-200 text-[10px] font-mono font-bold shadow-md">
+                        {(() => {
+                          const loss = Math.round(analysisData?.intensity_metrics?.velocity_loss_pct ?? 0);
+                          const relVelPct = Math.max(0, Math.min(100, 100 - Math.max(0, loss)));
+                          return `Rep #${currentFrame.rep_number} · ${relVelPct}% vel.`;
+                        })()}
+                      </span>
+                    ) : null
                   ) : (
                     <span className="px-2.5 py-0.5 rounded-lg bg-black/80 backdrop-blur-md border border-blue-500/40 text-blue-200 text-[10px] font-mono font-bold shadow-md">
                       {isUpperBody
@@ -3783,7 +3686,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       </span>
                     )}
                     <span className="text-slate-400 text-[11px] truncate">
-                      · {catalogMachine.muscleGroupLabel}
+                      · {unifiedPrimaryMuscle}
                     </span>
                   </div>
                 </div>
@@ -3807,9 +3710,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     <span className="font-bold text-white text-xs truncate">
                       {analysisData?.vlm_analysis?.detected_exercise_name || activeExercise.name}
                     </span>
-                    {activeExercise?.targetMuscle && (
+                    {unifiedPrimaryMuscle && (
                       <span className="text-slate-400 text-[11px] truncate">
-                        · {formatMuscleTarget(activeExercise.targetMuscle)}
+                        · {unifiedPrimaryMuscle}
                       </span>
                     )}
                   </div>
@@ -4048,7 +3951,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                           RIR Percibido vs. RIR Real (VBT)
                         </span>
                         <span className="font-bold">
-                          {lowConfidence && perceivedRir <= 1
+                          {(analysisData?.total_reps ?? 0) < 2
+                            ? 'Sin reps suficientes para estimar VBT (usando tu RIR percibido)'
+                            : lowConfidence && perceivedRir <= 1
                             ? `Sentiste ${perceivedRirLabel} · Ángulo frontal o pocas reps: usa el RIR percibido como referencia principal`
                             : `Sentiste ${perceivedRirLabel} · VBT estima RIR ${realRir.toFixed(0)} — ${isAccurate ? 'Calibración precisa' : `Desviación de ${diff.toFixed(1)} pts`}`}
                         </span>
@@ -4090,9 +3995,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     <div className="p-2 rounded-xl bg-slate-950/80 border border-slate-800">
                       <span className="text-[9px] text-slate-400 font-bold uppercase block">Pérdida Vel.</span>
                       <span className={`text-xs font-black font-mono ${
-                        (analysisData?.intensity_audit?.velocity_loss_pct ?? intensity.velocity_loss_pct) >= 20 ? 'text-amber-400' : 'text-emerald-400'
+                        Math.round(intensity.velocity_loss_pct ?? 0) >= 20 ? 'text-amber-400' : 'text-emerald-400'
                       }`}>
-                        {Math.round(analysisData?.intensity_audit?.velocity_loss_pct ?? intensity.velocity_loss_pct)}%
+                        {Math.round(intensity.velocity_loss_pct ?? 0)}%
                       </span>
                     </div>
                     <div className="p-2 rounded-xl bg-slate-950/80 border border-slate-800">
@@ -4112,33 +4017,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       <span className="text-xs font-black text-emerald-300 font-mono">{analysisData?.total_reps ?? 0}</span>
                     </div>
                   </div>
-
-                  {/* Toggle: Comparar Rep 1 vs Última */}
-                  {analysisData?.rep_comparison && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowRepComparison(prev => {
-                          const nextVal = !prev;
-                          setShowGhostSkeleton(nextVal);
-                          return nextVal;
-                        });
-                      }}
-                      className={`w-full py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-between border transition ${
-                        showRepComparison
-                          ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/50 shadow-md shadow-cyan-500/10'
-                          : 'bg-slate-950/80 text-slate-300 border-slate-800 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <RotateCcw className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>Comparar Rep 1 vs. Última (Superponer en Vídeo)</span>
-                      </div>
-                      <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${showRepComparison ? 'bg-cyan-600 text-white' : 'bg-slate-800 text-slate-400'}`}>
-                        {showRepComparison ? 'Activo' : 'Activar'}
-                      </span>
-                    </button>
-                  )}
                 </div>
 
                 {/* Comparativa con Sesión Anterior (solo si existe sesión previa real) */}
@@ -4167,7 +4045,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     </span>
                     <span className="text-cyan-400 font-mono text-[11px]">
                       {(() => {
-                        const lossVal = Math.round(analysisData?.intensity_audit?.velocity_loss_pct ?? intensity.velocity_loss_pct ?? 0);
+                        const lossVal = Math.round(intensity.velocity_loss_pct ?? 0);
                         return `Pérdida Fatiga: ${lossVal > 0 ? `-${lossVal}%` : '0%'}`;
                       })()}
                     </span>
@@ -4188,7 +4066,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                             <div className="w-full flex-1 flex items-end justify-center">
                               <div
                                 className={`w-full rounded-t transition-all duration-300 ${
-                                  isLast && (analysisData?.intensity_audit?.velocity_loss_pct ?? 0) >= 20
+                                  isLast && Math.round(intensity.velocity_loss_pct ?? 0) >= 20
                                     ? 'bg-gradient-to-t from-amber-600 to-amber-400 shadow-sm shadow-amber-500/30'
                                     : 'bg-gradient-to-t from-cyan-600 to-cyan-400 shadow-sm shadow-cyan-500/20'
                                 }`}
@@ -4209,472 +4087,439 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
             )}
 
             {/* ============================================================== */}
-            {/* VIEW 2: TÉCNICA (ALINEACIÓN + HITOS CLAVE + ESTÍMULO SIN DUPLICAR) */}
+            {/* VIEW 2: TÉCNICA (4 ACORDEONES COMPACTOS) */}
             {/* ============================================================== */}
-            {activeView === 'technique' && (
-              <div className="space-y-3">
-                {/* SECCIÓN B — HITOS CLAVE (máx. 3 tarjetas) */}
-                {(() => {
-                  const rirCurrent = Number(analysisData?.intensity_audit?.rir_estimated ?? analysisData?.intensity_metrics?.exact_rir ?? 2);
-                  const totalRepsCurrent = analysisData?.total_reps ?? 0;
-                  const validCues = (analysisData?.timeline_cues || [])
-                    .filter(c => !(c.badge === 'Esfuerzo Terminal' && (rirCurrent >= 3.0 || totalRepsCurrent < 4)))
-                    .slice(0, 3);
+            {activeView === 'technique' && (() => {
+              const rirCurrent = Number(analysisData?.intensity_audit?.rir_estimated ?? analysisData?.intensity_metrics?.exact_rir ?? 2);
+              const totalRepsCurrent = analysisData?.total_reps ?? 0;
+              const validCues = (analysisData?.timeline_cues || [])
+                .filter(c => !(c.badge === 'Esfuerzo Terminal' && (rirCurrent >= 3.0 || totalRepsCurrent < 4)))
+                .slice(0, 3);
 
-                  if (validCues.length === 0) {
-                    return null;
-                  }
+              const alignFrames = analysisData?.alignment_frames || [];
+              const alignStatusLabel = alignFrames.some(f => f.status === 'risk')
+                ? 'Riesgo'
+                : alignFrames.some(f => f.status === 'caution')
+                ? 'Precaución'
+                : 'Óptima';
+              const getPrimaryAngle = (af?: NonNullable<BiomechanicsAnalysisResponse['alignment_frames']>[number]) => {
+                const m = af?.metrics || af?.angles;
+                if (!m) return null;
+                const val = m.elbow ?? m.hip ?? m.knee ?? Object.values(m)[0];
+                return typeof val === 'number' && !Number.isNaN(val) ? Math.round(val) : null;
+              };
+              const a0 = getPrimaryAngle(alignFrames[0]);
+              const a1 = getPrimaryAngle(alignFrames[1]);
+              const alignRangeSummary = a0 !== null && a1 !== null ? `${a0}° → ${a1}°` : `${alignFrames.length} fotogramas`;
 
-                  return (
-                    <>
-                      <div className="p-3 bg-slate-900/90 rounded-2xl border border-slate-800 flex items-center justify-between">
-                          <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                            <MessageSquare className="w-4 h-4 text-emerald-400" />
-                            Hitos Clave ({validCues.length})
+              const exStr = (catalogMachine?.canonicalExerciseType || selectedExerciseId || activeExercise.exerciseType || '').toLowerCase();
+              const isHorizontalGuided = activeExercise.loadType === 'machine' && /row|remo|t_bar|chest_press|incline_press|shoulder_press|pulldown|pec_deck|leg_extension|leg_curl/i.test(exStr);
+              const radData = analysisData?.radiography;
+              const radStretchPct = radData?.stretch_lever_pct?.primary_pct;
+              const radPeakPct = radData?.peak_lever_pct?.primary_pct;
+              const hasRadSplit = typeof radStretchPct === 'number' && typeof radPeakPct === 'number' && Math.abs(radStretchPct - radPeakPct) >= 5;
+              const momentSummary = hasRadSplit
+                ? `${Math.round(radStretchPct!)}% → ${Math.round(radPeakPct!)}%`
+                : isHorizontalGuided
+                ? 'Perfil de Palanca / Máquina'
+                : 'Estiramiento vs. Bloqueo';
+
+              const stim = analysisData?.stimulus_and_specificity;
+              const limiting = stim?.limiting_factor
+                ? { ...stim.limiting_factor, muscle_name: unifiedPrimaryMuscle }
+                : {
+                    muscle_id: 'target',
+                    muscle_name: unifiedPrimaryMuscle,
+                    effective_set_credit: 1.0,
+                    reason: 'Factor limitante principal de la serie.',
+                  };
+              const synergists = stim?.synergists || (stim?.secondary_muscles || []).map((m, idx) => ({
+                muscle_id: `syn_${idx}`,
+                muscle_name: m,
+                effective_set_credit: idx === 0 ? 0.5 : 0.3,
+                reason: 'Sinergista agonista / estabilizador.'
+              }));
+              const activeProfile = catalogMachine
+                ? catalogMachine.profile
+                : getDefaultProfileForExerciseType(selectedExerciseId || activeExercise.id);
+              const { rir, factor } = calculateStimulatingSetFactor(totalRepsCurrent, rirCurrent);
+              const effectiveCredit = Number((1.0 * factor).toFixed(2));
+
+              return (
+              <div className="space-y-2.5">
+                {/* ACORDEÓN 1: Alineación Clave (abierto por defecto, fotos 100% limpias) */}
+                <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setAccAlignmentOpen(prev => !prev)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-800/40 transition"
+                  >
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                      Alineación Clave
+                    </span>
+                    <span className="text-[10px] font-mono text-cyan-300 flex items-center gap-1.5">
+                      <span>{alignStatusLabel} · {alignRangeSummary}</span>
+                      {accAlignmentOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    </span>
+                  </button>
+
+                  {accAlignmentOpen && (
+                    <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-slate-800/80">
+                      {(perceivedFocus === 'Brazos / Sinergistas' || perceivedFocus === 'Molestia articular') && (
+                        <div className="p-2.5 rounded-xl bg-purple-950/40 border border-purple-500/40 text-xs space-y-1">
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-purple-300 font-bold block">
+                            Tu Sensación vs. Biomecánica ({perceivedFocus})
                           </span>
-                          <span className="text-[10px] font-mono text-slate-400">
-                            Toca ▶ 0.5x para inspeccionar
-                          </span>
+                          <p className="text-slate-200 leading-relaxed text-[11px]">
+                            {perceivedFocus === 'Brazos / Sinergistas'
+                              ? `Notaste carga extra en brazos/sinergistas. Revisa el reparto de palanca en la Radiografía y el ángulo de codo (${Math.round(currentFrame?.angles?.elbow ?? 90)}°).`
+                              : `Reportaste molestia articular. Verifica los ángulos mínimos en codo (${Math.round(currentFrame?.angles?.elbow ?? 90)}°) y hombro (${Math.round(currentFrame?.angles?.shoulder ?? 45)}°).`}
+                          </p>
+                        </div>
+                      )}
+
+                      {alignFrames.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {alignFrames.map((af, afIdx) => {
+                            const isPullOrIso = /row|remo|t_bar|pulldown|pullup|curl|extension|lateral|pec_deck/i.test(exStr);
+                            const cardTitle = afIdx === 0
+                              ? (isPullOrIso ? '1. Estiramiento' : '1. Fondo')
+                              : (isPullOrIso ? '2. Contracción' : '2. Bloqueo');
+                            const badgeCls =
+                              af.status === 'risk'
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                : af.status === 'caution'
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+                            const badgeLabel =
+                              af.status === 'risk' ? 'Riesgo' : af.status === 'caution' ? 'Precaución' : 'Óptima';
+                            return (
+                              <button
+                                key={af.id}
+                                type="button"
+                                onClick={() => {
+                                  if (videoElementRef.current) {
+                                    videoElementRef.current.pause();
+                                    setIsVideoPlaying(false);
+                                    seekToRelative(Math.max(0, af.timestamp_sec));
+                                  }
+                                }}
+                                className="text-left rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-500/50 transition overflow-hidden flex flex-col"
+                              >
+                                {af.snapshot_b64 && (
+                                  <div className="relative w-full aspect-[4/3] bg-black overflow-hidden">
+                                    <img
+                                      src={`data:image/jpeg;base64,${af.snapshot_b64}`}
+                                      alt={af.title}
+                                      className="w-full h-full object-contain"
+                                    />
+                                    <span className={`absolute top-2 right-2 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${badgeCls}`}>
+                                      {badgeLabel}
+                                    </span>
+                                    <span className="absolute bottom-2 left-2 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/75 text-cyan-300">
+                                      {af.timestamp_sec.toFixed(1)}s
+                                    </span>
+                                  </div>
+                                )}
+                                <div className="p-2.5 space-y-1.5">
+                                  <span className="text-[11px] font-bold text-white block">{cardTitle}</span>
+                                  {(af.metrics || af.angles) && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {Object.entries(af.metrics || af.angles || {})
+                                        .filter(([mKey]) => analysisData?.camera_plane === 'frontal' || (mKey !== 'grip_ratio' && mKey !== 'forearm_inward'))
+                                        .map(([mKey, mVal]) => {
+                                          const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
+                                          return (
+                                            <span key={mKey} className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
+                                              {label}: {formatted}
+                                            </span>
+                                          );
+                                        })}
+                                    </div>
+                                  )}
+                                  {af.clinical_note ? (
+                                    <p className="text-[11px] text-slate-300 leading-snug">• {af.clinical_note}</p>
+                                  ) : (
+                                    af.notes && af.notes.map((note, nIdx) => (
+                                      <p key={nIdx} className="text-[11px] text-slate-300 leading-snug">• {note}</p>
+                                    ))
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-300">
+                          {analysisData?.alignment_and_discomfort?.discomfort_risk_summary ||
+                            'Alineación postural y articular evaluada sin patrones lesivos agudos.'}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* ACORDEÓN 2: Brazo de Momento (Radiografía) (plegado por defecto) */}
+                <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setAccMomentOpen(prev => !prev)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-800/40 transition"
+                  >
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <Crosshair className="w-4 h-4 text-purple-400" />
+                      {isHorizontalGuided ? 'Perfil de Palanca / Máquina' : 'Brazo de Momento (Radiografía)'}
+                    </span>
+                    <span className="text-[10px] font-mono text-purple-300 flex items-center gap-1.5">
+                      <span>{momentSummary}</span>
+                      {accMomentOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    </span>
+                  </button>
+
+                  {accMomentOpen && (
+                    <div className="px-3.5 pb-3.5 pt-2 space-y-2.5 border-t border-slate-800/80">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 text-[10px] font-bold">
+                          {(['both', 'stretch', 'peak'] as const).map((tabKey) => (
+                            <button
+                              key={tabKey}
+                              type="button"
+                              onClick={() => setActiveSnapshotTab(tabKey)}
+                              className={`px-2 py-0.5 rounded-lg transition ${
+                                activeSnapshotTab === tabKey ? 'bg-purple-600/40 text-purple-200' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {tabKey === 'both' ? 'Ambas' : tabKey === 'stretch' ? 'Estiramiento' : 'Bloqueo'}
+                            </button>
+                          ))}
+                        </div>
+                        {activeExercise.loadType === 'cable' && (
+                          <button
+                            type="button"
+                            onClick={() => setIsCalibratingPulley(prev => !prev)}
+                            className={`px-2 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1 transition ${
+                              isCalibratingPulley
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 animate-pulse'
+                                : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                            }`}
+                            title="Haz clic sobre la polea en la foto para calcular el brazo de palanca real"
+                          >
+                            <Crosshair className="w-3 h-3" />
+                            <span>{isCalibratingPulley ? 'Modo Clic Activo' : 'Calibrar Polea'}</span>
+                          </button>
+                        )}
                       </div>
+                      <SnapshotViewer
+                        stretchB64={analysisData?.snapshot_stretch_b64}
+                        peakB64={analysisData?.snapshot_peak_b64}
+                        jointsStretch={analysisData?.joints_stretch}
+                        jointsPeak={analysisData?.joints_peak}
+                        loadType={activeExercise.loadType}
+                        isUpperBody={isUpperBody}
+                        exerciseType={exStr}
+                        activeTab={activeSnapshotTab}
+                        isCalibrating={isCalibratingPulley}
+                        pulleyOrigin={proPulleyOrigin}
+                        onSetPulleyOrigin={(pt) => {
+                          setProPulleyOrigin(pt);
+                          setIsCalibratingPulley(false);
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
 
-                      <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
+                {/* ACORDEÓN 3: Hitos Clave (plegado por defecto, máx. 3 tarjetas) */}
+                {validCues.length > 0 && (
+                  <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setAccCuesOpen(prev => !prev)}
+                      className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-800/40 transition"
+                    >
+                      <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                        <MessageSquare className="w-4 h-4 text-emerald-400" />
+                        Hitos Clave ({validCues.length})
+                      </span>
+                      <span className="text-[10px] font-mono text-emerald-300 flex items-center gap-1.5">
+                        <span>Toca ▶ 0.5x</span>
+                        {accCuesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      </span>
+                    </button>
+
+                    {accCuesOpen && (
+                      <div className="px-3.5 pb-3.5 pt-2 space-y-2 border-t border-slate-800/80 max-h-[380px] overflow-y-auto">
                         {validCues.map((cue, idx) => {
                           const isCritical = cue.type === 'critical' || cue.type === 'error';
                           const isWarning = cue.type === 'warning';
                           const isSelected = activeTimelineCue === cue;
-                        return (
-                          <div
-                            key={idx}
-                            onClick={() => handleCueClick(cue)}
-                            className={`rounded-2xl border transition cursor-pointer overflow-hidden ${
-                              isSelected
-                                ? 'bg-cyan-950/50 border-cyan-500/80 shadow-lg shadow-cyan-950/40 ring-1 ring-cyan-500/30'
-                                : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
-                            }`}
-                          >
-                            {cue.snapshot_b64 && (
-                              <div className="relative w-full h-40 bg-slate-950 overflow-hidden flex items-center justify-center">
-                                <img
-                                  src={`data:image/jpeg;base64,${cue.snapshot_b64}`}
-                                  alt={cue.badge}
-                                  className="w-full h-full object-contain"
-                                />
-                                <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25 pointer-events-none" />
-                                <span className="absolute top-2 left-2 text-[10px] font-mono px-2 py-0.5 rounded-md bg-black/75 border border-slate-700 text-cyan-300 font-bold">
-                                  {cue.timestamp_sec.toFixed(1)}s
-                                </span>
-                                <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/90 hover:bg-cyan-400 text-slate-950 text-[10px] font-black shadow-md">
-                                  <Play className="w-3 h-3 fill-current" />
-                                  <span>▶ Ver a 0.5x</span>
-                                </span>
-                              </div>
-                            )}
-                            <div className="p-3 space-y-1.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span className={`w-2 h-2 rounded-full ${isCritical ? 'bg-rose-500' : isWarning ? 'bg-amber-400' : 'bg-emerald-400'}`} />
-                                  <span className="text-xs font-black text-white">{cue.badge}</span>
-                                </div>
-                                {!cue.snapshot_b64 && (
-                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-cyan-300 font-bold">
+                          return (
+                            <div
+                              key={idx}
+                              onClick={() => handleCueClick(cue)}
+                              className={`rounded-2xl border transition cursor-pointer overflow-hidden ${
+                                isSelected
+                                  ? 'bg-cyan-950/50 border-cyan-500/80 shadow-lg shadow-cyan-950/40 ring-1 ring-cyan-500/30'
+                                  : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                              }`}
+                            >
+                              {cue.snapshot_b64 && (
+                                <div className="relative w-full h-40 bg-slate-950 overflow-hidden flex items-center justify-center">
+                                  <img
+                                    src={`data:image/jpeg;base64,${cue.snapshot_b64}`}
+                                    alt={cue.badge}
+                                    className="w-full h-full object-contain"
+                                  />
+                                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25 pointer-events-none" />
+                                  <span className="absolute top-2 left-2 text-[10px] font-mono px-2 py-0.5 rounded-md bg-black/75 border border-slate-700 text-cyan-300 font-bold">
                                     {cue.timestamp_sec.toFixed(1)}s
                                   </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-slate-300 leading-relaxed">{cue.message}</p>
-                              <div className="p-2 rounded-xl bg-slate-900/90 border border-slate-800 text-[11px] text-cyan-300">
-                                <span className="font-bold text-slate-400 block mb-0.5">🔧 Solución Técnica:</span>
-                                <span>{cue.technical_fix}</span>
-                              </div>
-                              <div className="flex items-center justify-between text-[10px] text-cyan-400 font-bold pt-0.5">
-                                <span className="flex items-center gap-1">
-                                  <Play className="w-3 h-3 fill-current" />
-                                  <span>Ver a 0.5x cámara lenta</span>
-                                </span>
-                                <span className="text-slate-500 uppercase font-mono">{cue.affected_joint}</span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </>
-                );
-              })()}
-                {/* SECCIÓN A — 2 FOTOGRAMAS CLAVE DE ALINEACIÓN (UNA SOLA VEZ) */}
-                {/* Contextual Micro Check-In Sensation Feedback (Bloque 2) */}
-                {(perceivedFocus === 'Brazos / Sinergistas' || perceivedFocus === 'Molestia articular') && (
-                  <div className="p-3 rounded-2xl bg-purple-950/40 border border-purple-500/40 text-xs space-y-1">
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-purple-300 font-bold block">
-                      Tu Sensación vs. Biomecánica Medida ({perceivedFocus})
-                    </span>
-                    <p className="text-slate-200 leading-relaxed">
-                      {perceivedFocus === 'Brazos / Sinergistas'
-                        ? `Notaste carga extra en brazos/sinergistas. Revisa el reparto de palanca en la Radiografía y el ángulo de codo (${Math.round(currentFrame?.angles?.elbow ?? 90)}°) para alinear la línea de fuerza con el músculo objetivo.`
-                        : `Reportaste molestia articular. Verifica los ángulos mínimos en codo (${Math.round(currentFrame?.angles?.elbow ?? 90)}°) y hombro (${Math.round(currentFrame?.angles?.shoulder ?? 45)}°) y limita ligeramente el estiramiento terminal si hay pinzamiento.`}
-                    </p>
-                  </div>
-                )}
-                {/* CARD 0: Fotogramas Clave de Alineación (Repetición Representativa) */}
-                {analysisData?.alignment_frames && analysisData.alignment_frames.length > 0 && (
-                  <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-                        <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                        Alineación por Fotogramas Clave
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        Toca para inspeccionar
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {analysisData.alignment_frames.map((af, afIdx) => {
-                        const isPullOrIso = /row|remo|t_bar|pulldown|pullup|curl|extension|lateral|pec_deck/i.test(
-                          catalogMachine?.canonicalExerciseType || selectedExerciseId || activeExercise.exerciseType || ''
-                        );
-                        const cardTitle = afIdx === 0
-                          ? (isPullOrIso ? '1. Estiramiento' : '1. Fondo')
-                          : (isPullOrIso ? '2. Contracción' : '2. Bloqueo');
-                        const badgeCls =
-                          af.status === 'risk'
-                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                            : af.status === 'caution'
-                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                            : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
-                        const badgeLabel =
-                          af.status === 'risk' ? 'Riesgo' : af.status === 'caution' ? 'Precaución' : 'Óptima';
-                        return (
-                          <button
-                            key={af.id}
-                            type="button"
-                            onClick={() => {
-                              if (videoElementRef.current) {
-                                videoElementRef.current.pause();
-                                setIsVideoPlaying(false);
-                                seekToRelative(Math.max(0, af.timestamp_sec));
-                              }
-                            }}
-                            className="text-left rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-500/50 transition overflow-hidden flex flex-col"
-                          >
-                            {af.snapshot_b64 && (
-                              <div className="relative w-full aspect-[4/3] bg-black overflow-hidden">
-                                <img
-                                  src={`data:image/jpeg;base64,${af.snapshot_b64}`}
-                                  alt={af.title}
-                                  className="w-full h-full object-contain"
-                                />
-                                {af.joints && af.overlays && af.overlays.length > 0 && (
-                                  <svg
-                                    viewBox="0 0 100 100"
-                                    preserveAspectRatio="none"
-                                    className="absolute inset-0 w-full h-full pointer-events-none"
-                                  >
-                                    {af.overlays.map((ov, oIdx) => {
-                                      const p1 = af.joints?.[ov.from];
-                                      const p2 = af.joints?.[ov.to];
-                                      if (!p1 || !p2) return null;
-                                      const x1 = p1[0] * 100;
-                                      const y1 = p1[1] * 100;
-                                      const x2 = p2[0] * 100;
-                                      const y2 = p2[1] * 100;
-                                      return (
-                                        <g key={oIdx}>
-                                          <line
-                                            x1={x1}
-                                            y1={y1}
-                                            x2={x2}
-                                            y2={y2}
-                                            stroke="#22d3ee"
-                                            strokeWidth="1.4"
-                                            strokeLinecap="round"
-                                          />
-                                          {ov.label && (
-                                            <text
-                                              x={(x1 + x2) / 2}
-                                              y={(y1 + y2) / 2 - 1.5}
-                                              fill="#f8fafc"
-                                              fontSize="4.2"
-                                              fontWeight="bold"
-                                              textAnchor="middle"
-                                              style={{ paintOrder: 'stroke', stroke: '#020617', strokeWidth: '1.2px' }}
-                                            >
-                                              {ov.label}
-                                            </text>
-                                          )}
-                                        </g>
-                                      );
-                                    })}
-                                  </svg>
-                                )}
-                                <span className={`absolute top-2 right-2 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${badgeCls}`}>
-                                  {badgeLabel}
-                                </span>
-                                <span className="absolute bottom-2 left-2 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/75 text-cyan-300">
-                                  {af.timestamp_sec.toFixed(1)}s
-                                </span>
-                              </div>
-                            )}
-                    <div className="p-2.5 space-y-1.5">
-                              <span className="text-[11px] font-bold text-white block">{cardTitle}</span>
-                              {(af.metrics || af.angles) && (
-                                <div className="flex flex-wrap gap-1">
-                                  {Object.entries(af.metrics || af.angles || {})
-                                    .filter(([mKey]) => analysisData?.camera_plane === 'frontal' || (mKey !== 'grip_ratio' && mKey !== 'forearm_inward'))
-                                    .map(([mKey, mVal]) => {
-                                      const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
-                                      return (
-                                        <span key={mKey} className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300">
-                                          {label}: {formatted}
-                                        </span>
-                                      );
-                                    })}
+                                  <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/90 hover:bg-cyan-400 text-slate-950 text-[10px] font-black shadow-md">
+                                    <Play className="w-3 h-3 fill-current" />
+                                    <span>▶ Ver a 0.5x</span>
+                                  </span>
                                 </div>
                               )}
-                              {af.clinical_note ? (
-                                <p className="text-[11px] text-slate-300 leading-snug">
-                                  • {af.clinical_note}
-                                </p>
-                              ) : (
-                                af.notes && af.notes.map((note, nIdx) => (
-                                  <p key={nIdx} className="text-[11px] text-slate-300 leading-snug">
-                                    • {note}
-                                  </p>
-                                ))
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* CARD 1: Nivel de Estrés Articular (fallback cuando no hay alignment_frames) */}
-                {(!analysisData?.alignment_frames || analysisData.alignment_frames.length === 0) && (
-                <>
-                <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-blue-400" />
-                      Estrés Articular y Molestias
-                    </span>
-                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                      analysisData?.alignment_and_discomfort?.joint_stress_level === 'high'
-                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                        : analysisData?.alignment_and_discomfort?.joint_stress_level === 'moderate'
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                    }`}>
-                      {analysisData?.alignment_and_discomfort?.joint_stress_level === 'high'
-                        ? 'Alto · Sobrecarga'
-                        : analysisData?.alignment_and_discomfort?.joint_stress_level === 'moderate'
-                        ? 'Medio · Supervisión'
-                        : 'Bajo · Óptimo'}
-                    </span>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-200 leading-relaxed">
-                    {analysisData?.alignment_and_discomfort?.discomfort_risk_summary ||
-                      'Alineación postural y articular evaluada sin patrones lesivos agudos.'}
-                  </div>
-                </div>
-
-                {/* CARD 2: Checklist Anatómico */}
-                <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2">
-                  <span className="text-xs font-bold text-slate-300 block">
-                    Comprobaciones Biomecánicas Anatómicas
-                  </span>
-                  <div className="space-y-1.5 max-h-[300px] overflow-y-auto pr-1">
-                    {analysisData?.alignment_and_discomfort?.checks && analysisData.alignment_and_discomfort.checks.map((chk, idx) => {
-                      const isCritical = chk.status === 'critical';
-                      const isWarning = chk.status === 'warning';
-                      return (
-                        <div key={idx} className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                              {isCritical ? (
-                                <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-                              ) : isWarning ? (
-                                <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-                              ) : (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                              )}
-                              <span>{chk.joint}</span>
-                            </span>
-                            <span className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                              isCritical
-                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                                : isWarning
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                                : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                            }`}>
-                              {isCritical ? 'Crítico' : isWarning ? 'Ajustar' : 'Óptimo'}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-300 leading-snug">{chk.observation}</p>
-                          {(isCritical || isWarning) && chk.fix && (
-                            <p className="text-[11px] font-medium text-cyan-300 pt-0.5">
-                              <span className="text-slate-400">Corrección:</span> {chk.fix}
-                            </p>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-                </>
-                )}
-                {/* SECCIÓN C — ESTÍMULO Y VOLUMEN */}
-                {(() => {
-                  const stim = analysisData?.stimulus_and_specificity;
-                  const unifiedPrimaryMuscle =
-                    catalogMachine?.muscleGroupLabel ||
-                    activeMuscleGroup?.name ||
-                    stim?.target_muscle ||
-                    formatMuscleTarget(activeExercise.targetMuscle);
-                  const limiting = stim?.limiting_factor
-                    ? { ...stim.limiting_factor, muscle_name: unifiedPrimaryMuscle }
-                    : {
-                        muscle_id: 'target',
-                        muscle_name: unifiedPrimaryMuscle,
-                        effective_set_credit: 1.0,
-                        reason: 'Factor limitante principal de la serie.',
-                      };
-                  const synergists = stim?.synergists || (stim?.secondary_muscles || []).map((m, idx) => ({
-                    muscle_id: `syn_${idx}`,
-                    muscle_name: m,
-                    effective_set_credit: idx === 0 ? 0.5 : 0.3,
-                    reason: 'Sinergista agonista / estabilizador.'
-                  }));
-                  const activeProfile = catalogMachine
-                    ? catalogMachine.profile
-                    : getDefaultProfileForExerciseType(selectedExerciseId || activeExercise.id);
-                  const effectiveProfileLabel = customTensionProfile || activeProfile.curveLabel || activeProfile.peakZone || stim?.tension_profile || 'Uniforme';
-
-                  const rirVal = analysisData?.intensity_audit?.rir_estimated ?? analysisData?.intensity_metrics?.exact_rir ?? 2.0;
-                  const totalRepsCurrent = analysisData?.total_reps ?? 0;
-                  const { rir, factor } = calculateStimulatingSetFactor(totalRepsCurrent, rirVal);
-                  const effectiveCredit = Number((1.0 * factor).toFixed(2));
-
-                  return (
-                    <>
-                      <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                            <Scale className="w-4 h-4 text-purple-400" />
-                            Modelo de Estímulo e Hipertrofia
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setShowCatalogPickerModal(true)}
-                            className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 hover:border-cyan-400 transition flex items-center gap-1.5 active:scale-95"
-                            title="Seleccionar máquina comercial del catálogo"
-                          >
-                            <Compass className="w-3.5 h-3.5 text-cyan-400" />
-                            <span className="truncate max-w-[160px]">
-                              {catalogMachine ? formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName) : `Perfil: ${effectiveProfileLabel}`} · Cambiar
-                            </span>
-                          </button>
-                        </div>
-
-                        {/* Biomechanical Resistance Curve with Superuser Interactive Editing */}
-                        {(() => {
-                          const profileTargetId = catalogMachine ? catalogMachine.id : (selectedExerciseId || activeExercise.id);
-                          const profileTargetName = catalogMachine ? formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName) : activeExercise.name;
-
-                          return (
-                            <div className="p-3 bg-gradient-to-br from-slate-950 to-[#121626] border border-cyan-500/30 rounded-xl space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-[10px] uppercase font-bold tracking-wider text-cyan-400 flex items-center gap-1">
-                                  <Activity className="w-3.5 h-3.5" />
-                                  {catalogMachine ? `Curva Oficial: ${formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName)}` : `Perfil Biomecánico: ${activeExercise.name}`}
-                                </span>
+                              <div className="p-3 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className={`w-2 h-2 rounded-full ${isCritical ? 'bg-rose-500' : isWarning ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+                                    <span className="text-xs font-black text-white">{cue.badge}</span>
+                                  </div>
+                                  {!cue.snapshot_b64 && (
+                                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-cyan-300 font-bold">
+                                      {cue.timestamp_sec.toFixed(1)}s
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-300 leading-relaxed">{cue.message}</p>
+                                <div className="p-2 rounded-xl bg-slate-900/90 border border-slate-800 text-[11px] text-cyan-300">
+                                  <span className="font-bold text-slate-400 block mb-0.5">🔧 Solución Técnica:</span>
+                                  <span>{cue.technical_fix}</span>
+                                </div>
                               </div>
-
-                              <ResistanceCurveEditor
-                                targetId={profileTargetId}
-                                targetName={profileTargetName}
-                                initialWeights={activeProfile.curveWeights}
-                                initialPeakZone={activeProfile.peakZone}
-                                initialLabel={activeProfile.curveLabel}
-                                height={85}
-                                onWeightsChange={(newW, newLabel) => {
-                                  if (newLabel) setCustomTensionProfile(newLabel);
-                                  if (catalogMachine) {
-                                    catalogMachine.profile.curveWeights = newW;
-                                    if (newLabel) catalogMachine.profile.curveLabel = newLabel;
-                                  }
-                                }}
-                              />
-
-                              <div className="flex items-center justify-between gap-2 text-[11px] pt-1">
-                                <span className="font-bold text-cyan-300">
-                                  {activeProfile.curveLabel || activeProfile.peakZone}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setShowMachineClassifierModal(true)}
-                                  className="text-[10px] text-slate-400 hover:text-cyan-300 underline"
-                                >
-                                  + Clasificar no listada
-                                </button>
-                              </div>
-                              <p className="text-[10px] text-slate-400 leading-snug">
-                                {activeProfile.resistanceCurveDescription}
-                              </p>
                             </div>
                           );
-                        })()}
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                        {/* Factor Limitante Principal Card */}
-                        <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-800/60 space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">
-                              Factor Limitante Principal
-                            </span>
-                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-600 text-white shadow-sm shadow-purple-500/30">
-                              +{effectiveCredit.toFixed(2)} Serie Efectiva
-                            </span>
-                          </div>
-                          <p className="text-sm font-black text-white">{limiting.muscle_name}</p>
-                          {limiting.reason && (
-                            <p className="text-[11px] text-purple-200/80 leading-snug">{limiting.reason}</p>
-                          )}
-                        </div>
+                {/* ACORDEÓN 4: Estímulo y Volumen (abierto por defecto) */}
+                <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setAccStimulusOpen(prev => !prev)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-800/40 transition"
+                  >
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <Scale className="w-4 h-4 text-purple-400" />
+                      Estímulo y Volumen
+                    </span>
+                    <span className="text-[10px] font-mono text-purple-300 flex items-center gap-1.5">
+                      <span>{unifiedPrimaryMuscle} · +{effectiveCredit.toFixed(2)}</span>
+                      {accStimulusOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    </span>
+                  </button>
 
-                        {/* Sinergistas Fraccionales */}
-                        {synergists.length > 0 && (
-                          <div className="space-y-1.5">
-                            <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
-                              Sinergistas Agonistas y Estabilizadores
-                            </span>
-                            <div className="flex flex-wrap gap-1.5">
-                              {synergists.map((syn, idx) => {
-                                const baseCredit = syn.effective_set_credit ?? (idx === 0 ? 0.5 : 0.3);
-                                const synCredit = Number((baseCredit * factor).toFixed(2));
-                                return (
-                                  <span
-                                    key={idx}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-semibold text-slate-200"
-                                    title={syn.reason}
-                                  >
-                                    <span className="text-cyan-400 font-mono font-bold">+{synCredit.toFixed(2)}</span>
-                                    <span>{syn.muscle_name}</span>
-                                  </span>
-                                );
-                              })}
+                  {accStimulusOpen && (
+                    <div className="px-3.5 pb-3.5 pt-2 space-y-3 border-t border-slate-800/80">
+                      {(() => {
+                        const profileTargetId = catalogMachine ? catalogMachine.id : (selectedExerciseId || activeExercise.id);
+                        const profileTargetName = catalogMachine ? formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName) : activeExercise.name;
+                        return (
+                          <div className="p-3 bg-gradient-to-br from-slate-950 to-[#121626] border border-cyan-500/30 rounded-xl space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[10px] uppercase font-bold tracking-wider text-cyan-400 flex items-center gap-1">
+                                <Activity className="w-3.5 h-3.5" />
+                                {catalogMachine ? `Curva Oficial: ${formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName)}` : `Perfil Biomecánico: ${activeExercise.name}`}
+                              </span>
                             </div>
+                            <ResistanceCurveEditor
+                              targetId={profileTargetId}
+                              targetName={profileTargetName}
+                              initialWeights={activeProfile.curveWeights}
+                              initialPeakZone={activeProfile.peakZone}
+                              initialLabel={activeProfile.curveLabel}
+                              height={85}
+                              onWeightsChange={(newW, newLabel) => {
+                                if (newLabel) setCustomTensionProfile(newLabel);
+                                if (catalogMachine) {
+                                  catalogMachine.profile.curveWeights = newW;
+                                  if (newLabel) catalogMachine.profile.curveLabel = newLabel;
+                                }
+                              }}
+                            />
+                            <div className="flex items-center justify-between gap-2 text-[11px] pt-1">
+                              <span className="font-bold text-cyan-300">
+                                {activeProfile.curveLabel || activeProfile.peakZone}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setShowMachineClassifierModal(true)}
+                                className="text-[10px] text-slate-400 hover:text-cyan-300 underline"
+                              >
+                                + Clasificar no listada
+                              </button>
+                            </div>
+                            <p className="text-[10px] text-slate-400 leading-snug">
+                              {activeProfile.resistanceCurveDescription}
+                            </p>
                           </div>
+                        );
+                      })()}
+
+                      {/* Factor Limitante Principal Card */}
+                      <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-800/60 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">
+                            Factor Limitante Principal
+                          </span>
+                          <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-purple-600 text-white shadow-sm shadow-purple-500/30">
+                            +{effectiveCredit.toFixed(2)} Serie Efectiva
+                          </span>
+                        </div>
+                        <p className="text-sm font-black text-white">{limiting.muscle_name}</p>
+                        {limiting.reason && (
+                          <p className="text-[11px] text-purple-200/80 leading-snug">{limiting.reason}</p>
                         )}
                       </div>
 
-                      {/* CARD 2: Ajustes Biomecánicos Recomendados */}
+                      {/* Sinergistas Fraccionales */}
+                      {synergists.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider block">
+                            Sinergistas Agonistas y Estabilizadores
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {synergists.map((syn, idx) => {
+                              const baseCredit = syn.effective_set_credit ?? (idx === 0 ? 0.5 : 0.3);
+                              const synCredit = Number((baseCredit * factor).toFixed(2));
+                              return (
+                                <span
+                                  key={idx}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-semibold text-slate-200"
+                                  title={syn.reason}
+                                >
+                                  <span className="text-cyan-400 font-mono font-bold">+{synCredit.toFixed(2)}</span>
+                                  <span>{syn.muscle_name}</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Ajustes Biomecánicos Recomendados */}
                       {stim?.actionable_adjustments && stim.actionable_adjustments.length > 0 && (
-                        <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2">
+                        <div className="space-y-1.5">
                           <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                            <Crosshair className="w-4 h-4 text-amber-400" />
+                            <Crosshair className="w-3.5 h-3.5 text-amber-400" />
                             Ajustes Biomecánicos Recomendados
                           </span>
-                          <div className="space-y-1.5 text-xs text-slate-200">
+                          <div className="space-y-1 text-xs text-slate-200">
                             {stim.actionable_adjustments.map((adj, idx) => (
                               <div key={idx} className="p-2 rounded-xl bg-slate-950/80 border border-slate-800 flex items-start gap-2">
                                 <span className="text-amber-400 font-bold">•</span>
@@ -4685,16 +4530,13 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         </div>
                       )}
 
-                      {/* CARD 3: Aplicar Ponderación al Volumen Semanal */}
+                      {/* Aplicar Ponderación al Volumen Semanal */}
                       <button
                         type="button"
                         onClick={() => {
                           setVolumeMultiplierApplied(true);
                           if (onApplyVolumeMultiplier) {
-                            onApplyVolumeMultiplier(
-                              effectiveCredit,
-                              limiting.muscle_name
-                            );
+                            onApplyVolumeMultiplier(effectiveCredit, limiting.muscle_name);
                           }
                         }}
                         className={`w-full py-2.5 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-2 border shadow-lg transition active:scale-95 ${
@@ -4721,29 +4563,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                           </>
                         )}
                       </button>
-                    </>
-                  );
-                })()}
-
-                        {activeExercise.loadType === 'cable' && (
-                          <div className="flex items-center justify-end">
-                            <button
-                              type="button"
-                              onClick={() => setIsCalibratingPulley(prev => !prev)}
-                              className={`px-2 py-1 rounded-xl text-[10px] font-bold border flex items-center gap-1 transition ${
-                                isCalibratingPulley
-                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/60 animate-pulse'
-                                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-                              }`}
-                              title="Haz clic sobre la polea en la foto para calcular el brazo de palanca real"
-                            >
-                              <Crosshair className="w-3 h-3" />
-                              <span>{isCalibratingPulley ? 'Modo Clic Activo' : 'Calibrar Polea'}</span>
-                            </button>
-                          </div>
-                        )}
+                    </div>
+                  )}
+                </div>
               </div>
-            )}
+              );
+            })()}
             </>
             )}
 
@@ -4808,8 +4633,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
               </div>
             )}
 
-            {/* Sync Telemetry Button */}
-            {analysisData && (
+            {/* Sync Telemetry Button (hidden when insufficient) */}
+            {analysisData && analysisData.analysis_quality !== 'insufficient' && (
               <button
                 type="button"
                 onClick={handleSendToBackend}

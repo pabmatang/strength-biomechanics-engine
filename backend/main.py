@@ -1062,8 +1062,8 @@ def generate_deterministic_clinical_audit(
             "Alinea el agarre de la máquina o mancuernas con el esternón medio.",
             "Pausa de 1 segundo en estiramiento máximo para mayor estímulo hipertrófico."
         ]
-    elif "row" in ex_lower or "remo" in ex_lower or "pulldown" in ex_lower or "jalon" in ex_lower or "t_bar" in ex_lower:
-        is_upper_b = "t_bar" in ex_lower or "upper_back" in ex_lower or "traps" in ex_lower
+    elif "row" in ex_lower or "remo" in ex_lower or "pulldown" in ex_lower or "jalon" in ex_lower or "t_bar" in ex_lower or "dorian" in ex_lower:
+        is_upper_b = any(k in ex_lower for k in ("t_bar", "upper_back", "traps", "dorian", "espalda_alta")) or "upper_back" in str(target_muscle).lower()
         limiting = {
             "muscle_id": "upper_back" if is_upper_b else "lats",
             "muscle_name": "Espalda Alta (Trapecio/Romboides)" if is_upper_b else "Dorsal Ancho",
@@ -1076,10 +1076,16 @@ def generate_deterministic_clinical_audit(
             {"muscle_id": "forearms", "muscle_name": "Flexores del Antebrazo", "effective_set_credit": 0.3}
         ]
         t_profile = "Uniforme" if equipment in ["cable", "machine"] else "Pico en Acortamiento"
-        tips = [
-            "Conduce el movimiento desde los codos hacia la cadera en vez de traccionar con las manos.",
-            "Permite una ligera protracción escapular controlada al final de la fase excéntrica."
-        ]
+        if is_upper_b:
+            tips = [
+                "Abre ligeramente los codos (45–60°) y prioriza la retracción escapular completa en el pico.",
+                "Permite una ligera protracción escapular controlada al final de la fase excéntrica."
+            ]
+        else:
+            tips = [
+                "Conduce el movimiento desde los codos hacia la cadera en vez de traccionar con las manos.",
+                "Permite una ligera protracción escapular controlada al final de la fase excéntrica."
+            ]
     elif "thrust" in ex_lower or "glute" in ex_lower:
         limiting = {
             "muscle_id": "glutes",
@@ -2242,8 +2248,10 @@ def run_inference_batches(
             cand_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
             iou = inter / (prev_area + cand_area - inter)
 
-            # Strict association: require IoU >= 0.35 and close spatial continuity
-            if iou >= 0.35 and norm_center_dist < 0.25:
+            # Strict association (Subject Lock): require IoU >= 0.35, close spatial continuity,
+            # and reject any sudden jump > 25% of frame width in 1 frame (bystander passing behind)
+            horiz_jump_ratio = abs(cand_cx - prev_cx) / float(max(1, eff_w))
+            if iou >= 0.35 and norm_center_dist < 0.25 and horiz_jump_ratio <= 0.25:
                 # Rank primarily by IoU and distance, detector score is NOT allowed to cause jumps to bystanders
                 match_score = iou * 0.85 - norm_center_dist * 0.15
                 valid_cands.append((match_score, b, float(score)))
@@ -3214,15 +3222,25 @@ def process_kinematics(
         is_seated_exercise=is_seated_exercise
     )
 
-    # Gatekeeper Anti-Hallucination per-frame `person_present` mask (real gym balance)
+    # Gatekeeper Anti-Hallucination per-frame `person_present` mask (real gym balance + barbell plate occlusion)
     person_present = np.ones(n_frames, dtype=bool)
     person_reject_counts = {"low_yolo_conf": 0, "small_bbox": 0, "low_kp_vis": 0}
+    _is_barbell_lateral = any(k in ex_combined for k in (
+        "romanian_deadlift", "deadlift", "rdl", "peso_muerto", "squat", "sentadilla", "hip_thrust"
+    ))
     _j_triplet = ("shoulder", "elbow", "wrist") if is_upper_body else ("hip", "knee", "ankle")
     for _fi in range(n_frames):
         _v0 = float(primary_joints[_j_triplet[0]]["score"][_fi])
         _v1 = float(primary_joints[_j_triplet[1]]["score"][_fi])
         _v2 = float(primary_joints[_j_triplet[2]]["score"][_fi])
         _vis_count = int(_v0 >= 0.45) + int(_v1 >= 0.45) + int(_v2 >= 0.45)
+        if _is_barbell_lateral and _vis_count < 2:
+            # In lateral barbell lifts, plates may occlude hip/wrist; accept >= 2 visible across shoulder/ear/knee/ankle
+            _extra_vis = sum(
+                1 for _jk in ("shoulder", "knee", "ankle", "ear")
+                if _jk in primary_joints and float(primary_joints[_jk]["score"][_fi]) >= 0.45
+            )
+            _vis_count = max(_vis_count, _extra_vis)
         _d01 = math.hypot(
             float(primary_joints[_j_triplet[0]]["x"][_fi]) - float(primary_joints[_j_triplet[1]]["x"][_fi]),
             float(primary_joints[_j_triplet[0]]["y"][_fi]) - float(primary_joints[_j_triplet[1]]["y"][_fi]),
@@ -3231,7 +3249,7 @@ def process_kinematics(
             float(primary_joints[_j_triplet[1]]["x"][_fi]) - float(primary_joints[_j_triplet[2]]["x"][_fi]),
             float(primary_joints[_j_triplet[1]]["y"][_fi]) - float(primary_joints[_j_triplet[2]]["y"][_fi]),
         )
-        _kp_ok = (_vis_count >= 2) and (max(_d01, _d12) >= 0.03)
+        _kp_ok = (_vis_count >= 2) and (max(_d01, _d12) >= 0.03 or _is_barbell_lateral)
         if not _kp_ok:
             person_reject_counts["low_kp_vis"] += 1
 
@@ -3242,10 +3260,10 @@ def process_kinematics(
             _bh = float(_bx.get("bh", abs(float(_bx.get("y2", 0.0)) - float(_bx.get("y1", 0.0)))))
             _b_conf = _bx.get("conf")
             _small_box = (_bw * _bh) < 0.05 or _bw < 0.08 or _bh < 0.10
-            if _small_box:
+            if _small_box and not (_is_barbell_lateral and _kp_ok):
                 _det_ok = False
                 person_reject_counts["small_bbox"] += 1
-            elif _b_conf is not None and float(_b_conf) < 0.45 and not _kp_ok:
+            elif _b_conf is not None and float(_b_conf) < (0.40 if _is_barbell_lateral else 0.45) and not _kp_ok:
                 _det_ok = False
                 person_reject_counts["low_yolo_conf"] += 1
         person_present[_fi] = bool(_det_ok and _kp_ok)
@@ -3417,18 +3435,21 @@ def process_kinematics(
         if (len(pca_rep_windows) < 2 or (not _pca_ang_diff_ok and _ang_p95_p5 >= 40.0)) and person_present_ratio >= 0.40:
             fallback_cands: List[Tuple[str, np.ndarray, float]] = []
             if is_upper_body:
-                if np.ptp(clean_el[valid_start_idx : valid_end_idx + 1]) >= 20.0:
-                    fallback_cands.append(("fallback_angle", -clean_el if is_pattern_a else clean_el, 10.0))
+                _el_med = scipy.signal.medfilt(clean_el, kernel_size=5) if len(clean_el) >= 5 else clean_el
+                if np.ptp(_el_med[valid_start_idx : valid_end_idx + 1]) >= 20.0:
+                    fallback_cands.append(("fallback_angle", -_el_med if is_pattern_a else _el_med, 10.0))
                 wy = np.asarray(primary_joints["wrist"]["y"], dtype=np.float64)
                 sy = np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
                 fallback_cands.append(("fallback_y", -wy, 0.015))
                 fallback_cands.append(("fallback_y", -(wy - sy), 0.015))
             elif any(k in ex_combined for k in ("leg_extension", "seated_leg_curl", "leg_curl")):
-                if np.ptp(clean_kn[valid_start_idx : valid_end_idx + 1]) >= 18.0:
-                    fallback_cands.append(("fallback_angle", clean_kn, 10.0))
+                _kn_med = scipy.signal.medfilt(clean_kn, kernel_size=5) if len(clean_kn) >= 5 else clean_kn
+                if np.ptp(_kn_med[valid_start_idx : valid_end_idx + 1]) >= 18.0:
+                    fallback_cands.append(("fallback_angle", _kn_med, 10.0))
             else:
-                if np.ptp(clean_hp[valid_start_idx : valid_end_idx + 1]) >= 18.0:
-                    fallback_cands.append(("fallback_angle", clean_hp, 10.0))
+                _hp_med = scipy.signal.medfilt(clean_hp, kernel_size=5) if len(clean_hp) >= 5 else clean_hp
+                if np.ptp(_hp_med[valid_start_idx : valid_end_idx + 1]) >= 18.0:
+                    fallback_cands.append(("fallback_angle", _hp_med, 10.0))
                 hy = np.asarray(primary_joints["hip"]["y"], dtype=np.float64)
                 fallback_cands.append(("fallback_y", -hy, 0.015))
 
@@ -3470,7 +3491,11 @@ def process_kinematics(
         push_rep_windows = pca_rep_windows
         valid_peaks = [w[1] for w in push_rep_windows]
     elif is_pattern_a and len(pca_rep_windows) >= 2:
-        valid_peaks = [w[2] for w in pca_rep_windows]
+        # Build (start=valley, bottom=peak, end=next_valley) windows directly from rep_counter for Pattern A
+        for _idx_a, (_sf_a, _vf_a, _pf_a) in enumerate(pca_rep_windows):
+            _ef_a = pca_rep_windows[_idx_a + 1][1] if _idx_a + 1 < len(pca_rep_windows) else min(valid_end_idx, _pf_a + max(2, _pf_a - _vf_a))
+            push_rep_windows.append((_vf_a, _pf_a, _ef_a))
+        valid_peaks = [w[1] for w in push_rep_windows]
     elif is_pattern_c and is_hip_thrust and len(pca_rep_windows) >= 2:
         valid_peaks = [w[2] for w in pca_rep_windows]
     elif is_pattern_c and not is_hip_thrust and len(pca_rep_windows) >= 2:
@@ -3763,7 +3788,7 @@ def process_kinematics(
     for i, p in enumerate(valid_peaks):
         rep_idx = i + 1
 
-        is_from_rep_counter = bool((is_pattern_b or (is_pattern_c and not is_hip_thrust)) and i < len(push_rep_windows))
+        is_from_rep_counter = bool((is_pattern_b or is_pattern_a or (is_pattern_c and not is_hip_thrust)) and i < len(push_rep_windows))
         if is_from_rep_counter:
             start_frame, bottom_frame, end_frame = push_rep_windows[i]
         else:
@@ -4141,7 +4166,9 @@ def process_kinematics(
             for f in range(start_frame, end_frame + 1)
         ]
 
-        pca_rom_val = round(float(abs(pca_smooth[end_frame] - pca_smooth[bottom_frame])), 5) if (pca_smooth is not None and end_frame < len(pca_smooth) and bottom_frame < len(pca_smooth)) else None
+        _pca_c_a = start_frame if (is_pattern_a or is_hip_thrust) else bottom_frame
+        _pca_c_b = bottom_frame if (is_pattern_a or is_hip_thrust) else end_frame
+        pca_rom_val = round(float(abs(pca_smooth[_pca_c_b] - pca_smooth[_pca_c_a])), 5) if (pca_smooth is not None and _pca_c_a < len(pca_smooth) and _pca_c_b < len(pca_smooth)) else None
         rep_data = {
             "rep_number": rep_idx,
             "rep_index": rep_idx,
@@ -4360,20 +4387,21 @@ def process_kinematics(
         clip_truncated_at_end=clip_truncated_at_end
     )
 
-    # Gatekeeper Anti-Hallucination check:
-    # - insufficient ONLY when no real person is present (< 20% person_present)
-    # - partial when person is present (>= 20%) but < 2 reps detected (keep all views & snapshots!)
-    # - ok when person is present (>= 20%) and >= 2 reps detected
-    is_insufficient = person_present_ratio < 0.20
-    if is_insufficient:
-        analysis_quality = "insufficient"
-        quality_reason = "No se detecta suficiente parte de la serie o el vídeo incluye demasiado tiempo sin persona en plano."
-    elif total_reps < 2:
-        analysis_quality = "partial"
-        quality_reason = "Se detectaron menos de 2 repeticiones completas para estimar el VBT/RIR con precisión."
-    else:
+    # Gatekeeper Anti-Contradiction Rule:
+    # - If valid_reps_count >= 2, NEVER return "insufficient" (always "ok")
+    # - Reserve "insufficient" exclusively for total_reps == 0 AND person_present_ratio < 0.20
+    if total_reps >= 2:
         analysis_quality = "ok"
         quality_reason = None
+        is_insufficient = False
+    elif total_reps == 0 and person_present_ratio < 0.20:
+        analysis_quality = "insufficient"
+        quality_reason = "No se detecta suficiente parte de la serie o el vídeo incluye demasiado tiempo sin persona en plano."
+        is_insufficient = True
+    else:
+        analysis_quality = "partial"
+        quality_reason = "Se detectaron menos de 2 repeticiones completas para estimar el VBT/RIR con precisión."
+        is_insufficient = False
 
     rep_debug_stats["valid_reps_count"] = int(total_reps)
 
@@ -4499,11 +4527,11 @@ def process_kinematics(
 
     def _build_alignment_frame(frame_id: str, title: str, phase_label: str, f_idx: int, raw_snap_b64: Optional[str], j_map: Dict[str, List[float]], is_stretch_phase: bool) -> Dict[str, Any]:
         ts_sec = round(max(0.0, float(timestamps[f_idx] - timestamps[0])) if timestamps and f_idx < len(timestamps) else 0.0, 2)
-        el_deg = round(float(clean_el[f_idx]), 1) if f_idx < len(clean_el) else 0.0
-        hu_deg = round(float(clean_hu[f_idx]), 1) if f_idx < len(clean_hu) else 0.0
-        torso_deg = round(float(clean_torso[f_idx]), 1) if f_idx < len(clean_torso) else 0.0
-        kn_deg = round(float(clean_kn[f_idx]), 1) if f_idx < len(clean_kn) else 0.0
-        hp_deg = round(float(clean_hp[f_idx]), 1) if f_idx < len(clean_hp) else 0.0
+        el_deg = int(round(float(clean_el[f_idx]))) if f_idx < len(clean_el) else 0
+        hu_deg = int(round(float(clean_hu[f_idx]))) if f_idx < len(clean_hu) else 0
+        torso_deg = int(round(float(clean_torso[f_idx]))) if f_idx < len(clean_torso) else 0
+        kn_deg = int(round(float(clean_kn[f_idx]))) if f_idx < len(clean_kn) else 0
+        hp_deg = int(round(float(clean_hp[f_idx]))) if f_idx < len(clean_hp) else 0
 
         status = "optimal"
         notes: List[str] = []
@@ -4609,48 +4637,9 @@ def process_kinematics(
             else:
                 notes.append(f"Alineación cadera-rodilla-tobillo estable (rodilla {kn_deg:.0f}°, cadera {hp_deg:.0f}°).")
 
-        # Minimalist anatomical triad overlay: 2 thin segments, 3 small nodes, 1 subtle angle arc + XX° pill
+        # Clean upright photo in Alineación Clave (zero OpenCV blue/cyan overlays burned on pixels;
+        # exact degrees are shown cleanly in pills below each photo, vector lines reserved for Radiografía)
         annotated_b64 = raw_snap_b64
-        if frames_rgb and f_idx < len(frames_rgb) and j_map:
-            canvas_rgb = frames_rgb[f_idx].copy()
-            ch, cw = canvas_rgb.shape[:2]
-            line_color = (239, 68, 68) if status == "risk" else ((245, 158, 11) if status == "caution" else (34, 211, 238))
-            thickness = max(2, min(3, int(round(min(ch, cw) / 220.0))))
-            node_r = max(4, min(5, thickness + 2))
-            triad_keys = ("shoulder", "elbow", "wrist") if is_upper_body else (("shoulder", "hip", "knee") if is_hip_thrust else ("hip", "knee", "ankle"))
-            p_a = j_map.get(triad_keys[0])
-            p_b = j_map.get(triad_keys[1])
-            p_c = j_map.get(triad_keys[2])
-            if p_a and p_b and p_c:
-                pt_a = (int(round(p_a[0] * cw)), int(round(p_a[1] * ch)))
-                pt_b = (int(round(p_b[0] * cw)), int(round(p_b[1] * ch)))
-                pt_c = (int(round(p_c[0] * cw)), int(round(p_c[1] * ch)))
-                cv2.line(canvas_rgb, pt_a, pt_b, line_color, thickness, cv2.LINE_AA)
-                cv2.line(canvas_rgb, pt_b, pt_c, line_color, thickness, cv2.LINE_AA)
-                for pt_n in (pt_a, pt_b, pt_c):
-                    cv2.circle(canvas_rgb, pt_n, node_r + 1, (15, 23, 42), -1, cv2.LINE_AA)
-                    cv2.circle(canvas_rgb, pt_n, node_r, (255, 255, 255), -1, cv2.LINE_AA)
-                # Subtle angle arc at middle vertex pt_b
-                ang_ba = math.degrees(math.atan2(pt_a[1] - pt_b[1], pt_a[0] - pt_b[0]))
-                ang_bc = math.degrees(math.atan2(pt_c[1] - pt_b[1], pt_c[0] - pt_b[0]))
-                diff_ang = (ang_bc - ang_ba) % 360.0
-                if diff_ang > 180.0:
-                    start_arc, end_arc = ang_bc, ang_bc + (360.0 - diff_ang)
-                else:
-                    start_arc, end_arc = ang_ba, ang_ba + diff_ang
-                arc_r = max(14, min(24, int(round(min(ch, cw) * 0.045))))
-                cv2.ellipse(canvas_rgb, pt_b, (arc_r, arc_r), 0, start_arc, end_arc, line_color, max(1, thickness - 1), cv2.LINE_AA)
-                deg_val = el_deg if is_upper_body else (hp_deg if is_hip_thrust else kn_deg)
-                if deg_val >= 28.0:
-                    label_txt = f"{deg_val:.0f}°"
-                    (tw, th), _ = cv2.getTextSize(label_txt, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-                    lx = max(4, min(cw - tw - 12, pt_b[0] + arc_r + 6))
-                    ly = max(th + 8, min(ch - 6, pt_b[1] - 4))
-                    overlay_bg = canvas_rgb.copy()
-                    cv2.rectangle(overlay_bg, (lx - 4, ly - th - 4), (lx + tw + 4, ly + 4), (15, 23, 42), -1)
-                    cv2.addWeighted(overlay_bg, 0.70, canvas_rgb, 0.30, 0, canvas_rgb)
-                    cv2.putText(canvas_rgb, label_txt, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
-            annotated_b64 = encode_snapshot_jpeg_b64(canvas_rgb, max_dim=480, quality=80) or raw_snap_b64
 
         return {
             "id": frame_id,
@@ -5521,6 +5510,20 @@ def process_kinematics(
         "scale_drift_pct": bg_drift_pct,
         "reference_segment": "static_background"
     }
+
+    # Single source of truth for velocity_loss_pct and primary muscle across intensity_metrics & vlm_result
+    _unified_vel_loss = int(round(float(intensity_metrics.get("velocity_loss_pct", 0.0) or 0.0)))
+    intensity_metrics["velocity_loss_pct"] = _unified_vel_loss
+    if vlm_result is not None and isinstance(vlm_result, dict):
+        if isinstance(vlm_result.get("intensity_audit"), dict):
+            vlm_result["intensity_audit"]["velocity_loss_pct"] = _unified_vel_loss
+        _stim = vlm_result.get("stimulus_and_specificity")
+        if isinstance(_stim, dict) and isinstance(_stim.get("limiting_factor"), dict):
+            if target_muscle and str(target_muscle).strip():
+                _stim["limiting_factor"]["muscle_name"] = str(target_muscle).strip()
+                _stim["target_muscle"] = str(target_muscle).strip()
+            elif _stim["limiting_factor"].get("muscle_name"):
+                target_muscle = str(_stim["limiting_factor"]["muscle_name"])
 
     res_dict = {
         "fps": round(eff_fps_dyn, 2),

@@ -140,4 +140,23 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(ANALYSIS_VIEW_TABS.map((t) => t.id)).toEqual(['intensity', 'technique']);
     expect(ANALYSIS_VIEW_TABS.map((t) => t.label)).toEqual(['Intensidad', 'Técnica']);
   });
+
+  it('removes Fantasma, Modificar en Modal, and loose .length && while rendering 4 Técnica accordions', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const modalSrc = fs.readFileSync(
+      path.resolve(__dirname, '../components/VideoPoseAnalysisModal.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).not.toContain('Fantasma');
+    expect(modalSrc).not.toContain('Modificar en Modal');
+    expect(modalSrc).not.toMatch(/\.length\s*&&/);
+
+    expect(modalSrc).toContain('Alineación Clave');
+    expect(modalSrc).toContain('Brazo de Momento (Radiografía)');
+    expect(modalSrc).toContain('Perfil de Palanca / Máquina');
+    expect(modalSrc).toContain('Hitos Clave');
+    expect(modalSrc).toContain('Estímulo y Volumen');
+    expect(modalSrc).toContain('Sin reps suficientes para estimar VBT (usando tu RIR percibido)');
+  });
 });

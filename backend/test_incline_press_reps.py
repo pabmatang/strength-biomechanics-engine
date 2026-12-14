@@ -2553,6 +2553,239 @@ def test_t_bar_row_3_4_pca_fails_activates_fallback_angle_6_reps_and_max3_cues()
     assert sum(1 for c in res.get("key_moments", []) if c.get("badge") in ("Punto Más Duro", "Sticking Point")) <= 1
 
 
+def test_rdl_plate_occlusion_8_reps_never_insufficient():
+    """
+    Bloque 1 Gatekeeper anti-contradiction:
+    Even if barbell plates partially occlude hip/torso so person_present_ratio is low,
+    when >= 2 reps are detected (here 8 RDL reps), analysis_quality MUST be 'ok', never 'insufficient'.
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    n_reps = 8
+    frames_per_rep = 30  # 2.0s per rep -> 16s
+    n_frames = n_reps * frames_per_rep + 15
+    timestamps = [f * dt for f in range(n_frames)]
+
+    hip_angles = np.full(n_frames, 174.0)
+    for rep_i in range(n_reps):
+        f0 = 8 + rep_i * frames_per_rep
+        fb = f0 + 15
+        f1 = f0 + 28
+        for f in range(f0, fb + 1):
+            hip_angles[f] = 174.0 - 74.0 * ((f - f0) / 15.0)
+        for f in range(fb, min(n_frames, f1 + 1)):
+            hip_angles[f] = 100.0 + 74.0 * ((f - fb) / 13.0)
+
+    kps = []
+    boxes = []
+    for f in range(n_frames):
+        rad = math.radians(180.0 - hip_angles[f])
+        sh_x = 0.50 - 0.22 * math.sin(rad)
+        sh_y = 0.55 - 0.22 * math.cos(rad)
+        # Simulate heavy plate occlusion on 85% of frames (low YOLO conf & low hip score, only shoulder+knee visible on 15%)
+        is_clear = (f % 7 == 0)
+        yolo_c = 0.75 if is_clear else 0.30
+        hip_sc = 0.85 if is_clear else 0.25
+        vis_non_occ = 0.85 if is_clear else 0.35
+        kps.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": vis_non_occ},
+            "left_elbow": {"x": sh_x, "y": sh_y + 0.14, "score": 0.30},
+            "left_wrist": {"x": sh_x, "y": sh_y + 0.26, "score": 0.30},
+            "left_hip": {"x": 0.50, "y": 0.55, "score": hip_sc},
+            "left_knee": {"x": 0.50, "y": 0.74, "score": vis_non_occ},
+            "left_ankle": {"x": 0.50, "y": 0.92, "score": 0.30},
+            "left_ear": {"x": sh_x - 0.03, "y": sh_y - 0.06, "score": 0.30},
+            "right_shoulder": {"x": sh_x + 0.02, "y": sh_y, "score": 0.20},
+            "right_elbow": {"x": sh_x + 0.02, "y": sh_y + 0.14, "score": 0.20},
+            "right_wrist": {"x": sh_x + 0.02, "y": sh_y + 0.26, "score": 0.20},
+            "right_hip": {"x": 0.52, "y": 0.55, "score": 0.20},
+            "right_knee": {"x": 0.52, "y": 0.74, "score": 0.20},
+            "right_ankle": {"x": 0.52, "y": 0.92, "score": 0.20},
+            "right_ear": {"x": sh_x, "y": sh_y - 0.06, "score": 0.20},
+            "nose": {"x": sh_x - 0.02, "y": sh_y - 0.05, "score": 0.20},
+        })
+        boxes.append({"x1": 0.35, "y1": 0.25, "x2": 0.65, "y2": 0.92, "conf": yolo_c})
+
+    res = process_kinematics(
+        raw_keypoints=kps,
+        timestamps=timestamps,
+        exercise_type="romanian_deadlift",
+        exercise_name="Peso Muerto Rumano",
+        target_muscle="Isquiosurales",
+        load_type="free_weight",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] >= 2, f"Expected >= 2 RDL reps, got {res['total_reps']}"
+    assert res["analysis_quality"] == "ok", f"Anti-contradiction failed: {res['analysis_quality']} with {res['total_reps']} reps"
+
+
+def test_t_bar_row_2frame_spike_and_6_cycles_158_to_47():
+    """
+    Bloque 1 T-Bar Row: 6 cycles oscillating 158° <-> 47° with a 2-frame transient spike
+    must be smoothed by medfilt(k=5) and yield total_reps == 6.
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    n_reps = 6
+    frames_per_rep = 36
+    n_frames = n_reps * frames_per_rep + 20
+    timestamps = [f * dt for f in range(n_frames)]
+
+    elbow_angles = np.full(n_frames, 158.0)
+    for rep_i in range(n_reps):
+        f0 = 10 + rep_i * frames_per_rep
+        fb = f0 + 18
+        f1 = f0 + 34
+        for f in range(f0, fb + 1):
+            elbow_angles[f] = 158.0 - 111.0 * ((f - f0) / 18.0)
+        for f in range(fb, min(n_frames, f1 + 1)):
+            elbow_angles[f] = 47.0 + 111.0 * ((f - fb) / 16.0)
+
+    # Inject 2-frame spike simulating background passerby glitch
+    elbow_angles[52] = 15.0
+    elbow_angles[53] = 15.0
+
+    kps = []
+    boxes = []
+    for f in range(n_frames):
+        ang = float(elbow_angles[f])
+        # Keep wrist nearly fixed in 2D while elbow retracts back, forcing fallback_angle
+        theta = math.radians(max(10.0, min(175.0, ang)))
+        sh_x, sh_y = 0.45, 0.42
+        wr_x, wr_y = 0.36, 0.56
+        el_x = sh_x + 0.14 * math.cos(math.radians(170.0 - ang))
+        el_y = sh_y + 0.14 * math.sin(math.radians(170.0 - ang))
+        # Ensure exact 3-point angle(shoulder, elbow, wrist) == ang
+        u = np.array([sh_x - el_x, sh_y - el_y])
+        u = u / (np.linalg.norm(u) + 1e-8)
+        rot = np.array([
+            u[0] * math.cos(theta) - u[1] * math.sin(theta),
+            u[0] * math.sin(theta) + u[1] * math.cos(theta),
+        ])
+        wr_x = float(el_x + 0.14 * rot[0])
+        wr_y = float(el_y + 0.14 * rot[1])
+        kps.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.92},
+            "left_elbow": {"x": float(el_x), "y": float(el_y), "score": 0.92},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.62, "y": 0.60, "score": 0.90},
+            "left_knee": {"x": 0.64, "y": 0.80, "score": 0.85},
+            "left_ankle": {"x": 0.64, "y": 0.94, "score": 0.80},
+            "left_ear": {"x": 0.40, "y": 0.34, "score": 0.88},
+            "right_shoulder": {"x": sh_x + 0.01, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": float(el_x) + 0.01, "y": float(el_y), "score": 0.25},
+            "right_wrist": {"x": wr_x, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.63, "y": 0.60, "score": 0.25},
+            "right_knee": {"x": 0.65, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.65, "y": 0.94, "score": 0.25},
+            "right_ear": {"x": 0.41, "y": 0.34, "score": 0.25},
+            "nose": {"x": 0.39, "y": 0.36, "score": 0.85},
+        })
+        boxes.append({"x1": 0.25, "y1": 0.25, "x2": 0.72, "y2": 0.95, "conf": 0.88})
+
+    res = process_kinematics(
+        raw_keypoints=kps,
+        timestamps=timestamps,
+        exercise_type="t_bar_row",
+        exercise_name="Remo en T",
+        target_muscle="Espalda Alta",
+        load_type="plate_loaded",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] == 6, f"Expected 6 T-Bar Row reps, got {res['total_reps']}"
+    af = res["alignment_frames"]
+    assert len(af) == 2
+    assert af[0]["metrics"]["elbow_deg"] >= 140.0
+    assert af[1]["metrics"]["elbow_deg"] <= 65.0
+
+
+def test_clean_alignment_frames_and_consistent_vbt_and_primary_muscle():
+    """
+    Bloque 3 + Bloque 4:
+    - alignment_frames snapshot_b64 matches raw snapshot_stretch_b64 / snapshot_peak_b64 (zero OpenCV overlays burned)
+    - clinical_note integer angles match metrics pills
+    - intensity_metrics.velocity_loss_pct == intensity_audit.velocity_loss_pct
+    - primary_muscle matches target_muscle ('Espalda Alta') and no dorsal hip-pull cue leaks
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    n_frames = 140
+    timestamps = [f * dt for f in range(n_frames)]
+    angles = np.full(n_frames, 160.0)
+    for rep_i in range(4):
+        f0 = 10 + rep_i * 30
+        fb = f0 + 15
+        f1 = f0 + 28
+        for f in range(f0, fb + 1):
+            angles[f] = 160.0 - 100.0 * ((f - f0) / 15.0)
+        for f in range(fb, min(n_frames, f1 + 1)):
+            angles[f] = 60.0 + 100.0 * ((f - fb) / 13.0)
+
+    kps = []
+    boxes = []
+    frames_rgb = [np.full((240, 180, 3), 24, dtype=np.uint8) for _ in range(n_frames)]
+    for f in range(n_frames):
+        ang = float(angles[f])
+        theta = math.radians(ang)
+        sh_x, sh_y = 0.45, 0.42
+        el_x = sh_x + 0.14 * math.cos(math.radians(170.0 - ang))
+        el_y = sh_y + 0.14 * math.sin(math.radians(170.0 - ang))
+        u = np.array([sh_x - el_x, sh_y - el_y])
+        u = u / (np.linalg.norm(u) + 1e-8)
+        rot = np.array([
+            u[0] * math.cos(theta) - u[1] * math.sin(theta),
+            u[0] * math.sin(theta) + u[1] * math.cos(theta),
+        ])
+        wr_x = float(el_x + 0.14 * rot[0])
+        wr_y = float(el_y + 0.14 * rot[1])
+        kps.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.92},
+            "left_elbow": {"x": float(el_x), "y": float(el_y), "score": 0.92},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.92},
+            "left_hip": {"x": 0.62, "y": 0.60, "score": 0.90},
+            "left_knee": {"x": 0.64, "y": 0.80, "score": 0.85},
+            "left_ankle": {"x": 0.64, "y": 0.94, "score": 0.80},
+            "left_ear": {"x": 0.40, "y": 0.34, "score": 0.88},
+            "right_shoulder": {"x": sh_x + 0.01, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": float(el_x) + 0.01, "y": float(el_y), "score": 0.25},
+            "right_wrist": {"x": wr_x, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": 0.63, "y": 0.60, "score": 0.25},
+            "right_knee": {"x": 0.65, "y": 0.80, "score": 0.25},
+            "right_ankle": {"x": 0.65, "y": 0.94, "score": 0.25},
+            "right_ear": {"x": 0.41, "y": 0.34, "score": 0.25},
+            "nose": {"x": 0.39, "y": 0.36, "score": 0.85},
+        })
+        boxes.append({"x1": 0.25, "y1": 0.25, "x2": 0.72, "y2": 0.95, "conf": 0.88})
+
+    res = process_kinematics(
+        raw_keypoints=kps,
+        timestamps=timestamps,
+        exercise_type="row_dorian",
+        exercise_name="Row Dorian",
+        target_muscle="Espalda Alta",
+        load_type="plate_loaded",
+        athlete_boxes=boxes,
+        frames_rgb=frames_rgb,
+        img_w=180,
+        img_h=240,
+        run_vlm=False,
+    )
+    af = res["alignment_frames"]
+    assert len(af) == 2
+    assert af[0]["snapshot_b64"] == res["snapshot_stretch_b64"]
+    assert af[1]["snapshot_b64"] == res["snapshot_peak_b64"]
+    assert res["intensity_metrics"]["velocity_loss_pct"] == res["intensity_audit"]["velocity_loss_pct"]
+    assert res["stimulus_and_specificity"]["limiting_factor"]["muscle_name"] == "Espalda Alta"
+    all_cue_text = " ".join(c.get("message", "") + " " + c.get("technical_fix", "") for c in res.get("timeline_cues", []))
+    assert "codos hacia la cadera" not in all_cue_text.lower()
+
+
 if __name__ == "__main__":
     test_incline_press_2_reps_in_13s()
     test_incline_press_4_reps_elbow_angle_55_to_150()
