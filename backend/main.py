@@ -6612,16 +6612,41 @@ def _cleanup_old_uploads():
         for uid in to_del:
             del UPLOADS[uid]
 
+def _resolve_upload_file_path(upload_id: str) -> str:
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(upload_id)) or str(uuid.uuid4())
+    base_dir = "/persistent-storage/mia_uploads" if os.path.isdir("/persistent-storage") else os.path.join(tempfile.gettempdir(), "mia_uploads")
+    os.makedirs(base_dir, exist_ok=True)
+    return os.path.join(base_dir, f"{safe_id}.mp4")
+
+
+def _get_or_create_upload_session(upload_id: str) -> dict:
+    with UPLOADS_LOCK:
+        info = UPLOADS.get(upload_id)
+        if not info:
+            file_path = _resolve_upload_file_path(upload_id)
+            cur_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+            info = {
+                "upload_id": upload_id,
+                "file_path": file_path,
+                "total_bytes": cur_size,
+                "created_at": time.time(),
+                "updated_at": time.time(),
+            }
+            UPLOADS[upload_id] = info
+        return info
+
+
 def _init_upload_session() -> dict:
     """Initializes chunked video upload session, returning upload_id."""
     _cleanup_old_uploads()
     upload_id = str(uuid.uuid4())
-    fd, temp_file_path = tempfile.mkstemp(suffix="_chunked_upload.mp4")
-    os.close(fd)
+    file_path = _resolve_upload_file_path(upload_id)
+    with open(file_path, "wb"):
+        pass
     with UPLOADS_LOCK:
         UPLOADS[upload_id] = {
             "upload_id": upload_id,
-            "file_path": temp_file_path,
+            "file_path": file_path,
             "total_bytes": 0,
             "created_at": time.time(),
             "updated_at": time.time()
@@ -6852,10 +6877,7 @@ def upload_chunk(upload_id: str, chunk_base64: str) -> dict:
     Cerebrium-compatible endpoint to append a base64-encoded 4 MB chunk
     directly to the temp file on disk without holding the full video in RAM.
     """
-    with UPLOADS_LOCK:
-        info = UPLOADS.get(upload_id)
-    if not info:
-        raise ValueError(f"Upload session not found or expired: {upload_id}")
+    info = _get_or_create_upload_session(upload_id)
 
     raw_bytes = base64.b64decode(chunk_base64)
     file_path = info["file_path"]
@@ -6863,7 +6885,7 @@ def upload_chunk(upload_id: str, chunk_base64: str) -> dict:
         f.write(raw_bytes)
 
     with UPLOADS_LOCK:
-        info["total_bytes"] += len(raw_bytes)
+        info["total_bytes"] = os.path.getsize(file_path) if os.path.exists(file_path) else (info["total_bytes"] + len(raw_bytes))
         info["updated_at"] = time.time()
         total_bytes = info["total_bytes"]
 
@@ -6889,10 +6911,9 @@ def upload_complete(
     Cerebrium-compatible endpoint to finalize chunked upload and execute
     the full biomechanics analysis directly from the assembled disk file.
     """
+    info = _get_or_create_upload_session(upload_id)
     with UPLOADS_LOCK:
-        info = UPLOADS.pop(upload_id, None)
-    if not info:
-        raise ValueError(f"Upload session not found or expired: {upload_id}")
+        UPLOADS.pop(upload_id, None)
 
     file_path = info["file_path"]
     if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
