@@ -386,7 +386,7 @@ def get_available_flash_models(api_key: str) -> List[str]:
     if _CACHED_FLASH_MODELS:
         return _CACHED_FLASH_MODELS
 
-    default_fallback_models = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-2.0-flash"]
+    default_fallback_models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-flash-latest"]
     if not api_key:
         return default_fallback_models
 
@@ -416,7 +416,7 @@ def get_available_flash_models(api_key: str) -> List[str]:
                         continue
                     valid_models.append(clean_name)
 
-            priority_order = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-2.0-flash"]
+            priority_order = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-flash-latest"]
             sorted_models = []
             for p in priority_order:
                 if p in valid_models:

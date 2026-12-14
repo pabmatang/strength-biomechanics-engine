@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 from pydantic import BaseModel, Field
 
-DEFAULT_VLM_MODEL = "gemini-2.5-flash"
+DEFAULT_VLM_MODEL = "gemini-3.5-flash-lite"
 
 
 # ---------------------------------------------------------------------------
