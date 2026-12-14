@@ -318,3 +318,111 @@ def test_vlm_503_falls_back_to_secondary_gemini_model():
     assert len(called_models) == 2
     assert called_models[1] == "gemini-3.5-flash-lite"
     assert f_s != f_p
+
+
+def test_subject_lock_corridor_ignores_edge_bystander_under_plate_occlusion():
+    eff_w, eff_h = 480, 640
+    # Centered subject: cx=240 (0.50), w=210, h=410 -> area ~ 86100 (~0.28 * 307200)
+    center_box = [135.0, 115.0, 345.0, 525.0]
+    # Edge bystander: cx=58 (0.12), w=140, h=395 -> area ~ 55300 (~0.18 * 307200)
+    bystander_box = [0.0, 140.0, 116.0, 535.0]
+
+    all_dets = []
+    for f in range(120):
+        if 40 <= f < 46:
+            # 6 frames of plate occlusion: center athlete missing, bystander still present
+            all_dets.append([(bystander_box, 0.92)])
+        else:
+            all_dets.append([(bystander_box, 0.88), (center_box, 0.90)])
+
+    tracked_boxes, confs = main.track_primary_subject_corridor(all_dets, eff_w, eff_h)
+    assert len(tracked_boxes) == 120
+    for f, b in enumerate(tracked_boxes):
+        cx_norm = ((b[0] + b[2]) * 0.5) / float(eff_w)
+        assert 0.42 <= cx_norm <= 0.58, f"Frame {f} jumped to bystander cx={cx_norm:.2f}"
+    # During occluded frames, conf is 0.0 and box is expanded +10% around center_box
+    assert all(confs[f] == 0.0 for f in range(40, 46))
+    assert tracked_boxes[42][0] < center_box[0] and tracked_boxes[42][2] > center_box[2]
+
+
+def test_rdl_8_reps_counted_and_alignment_omits_elbow_shoulder_abduction():
+    # 8 full cycles over 240 frames @ 15 fps (30 frames = 2.0s per cycle)
+    frames_rgb, timestamps, kps, boxes = _make_synthetic_rdl_clip(n_frames=240, fps=15.0)
+
+    fake_sel = KeyframeSelectionSchema(
+        scene_valid=True,
+        invalid_reason=None,
+        stretch_tile_idx=4,
+        peak_tile_idx=10,
+        camera_view="lateral",
+    )
+    fake_tech = TechniqueAuditSchema(
+        stretch_alignment=FrameAlignmentEvalSchema(
+            status="optimal",
+            hip_angle=75,
+            knee_angle=165,
+            torso_inclination=70,
+            elbow_angle=170,
+            shoulder_abduction=25,
+            clinical_note="Bisagra dominante con piernas semirrígidas.",
+        ),
+        peak_alignment=FrameAlignmentEvalSchema(
+            status="optimal",
+            hip_angle=176,
+            knee_angle=174,
+            torso_inclination=4,
+            elbow_angle=172,
+            shoulder_abduction=20,
+            clinical_note="Bloqueo erguido completo.",
+        ),
+        stretch_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=460, y=580),
+            primary_joint=AnchorPointSchema(x=600, y=550),
+            secondary_joint=AnchorPointSchema(x=465, y=740),
+            tension_minimal=False,
+            moment_arm_split=[
+                MomentArmSplitItem(label="Isquiosurales-Glúteo", pct=86.0),
+                MomentArmSplitItem(label="Rodilla", pct=14.0),
+            ],
+        ),
+        peak_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=470, y=490),
+            primary_joint=AnchorPointSchema(x=472, y=540),
+            secondary_joint=AnchorPointSchema(x=468, y=740),
+            tension_minimal=True,
+            moment_arm_split=[],
+        ),
+        primary_muscle="Isquiosurales (Femoral)",
+        limiting_factor_reason="Mínima flexión de rodilla (165°): máxima elongación en isquiosurales.",
+        synergists=[
+            SynergistItemSchema(muscle_name="Glúteo Mayor", effective_set_credit=0.5),
+            SynergistItemSchema(muscle_name="Erectores Espinales", effective_set_credit=0.4),
+        ],
+        actionable_adjustments=["Mantén la barra pegada a las piernas."],
+        technique_cues=[],
+    )
+
+    with patch("main.select_keyframes_vlm", return_value=(fake_sel, 105, 120, 7.0, 8.0)), \
+         patch("main.analyze_technique_vlm", return_value=fake_tech):
+        res = main.process_kinematics(
+            raw_keypoints=kps,
+            timestamps=timestamps,
+            exercise_type="romanian_deadlift",
+            exercise_name="Peso Muerto Rumano (Barra/Mancuernas)",
+            target_muscle="Isquiosurales (Femoral)",
+            load_type="free_weight",
+            athlete_boxes=boxes,
+            frames_rgb=frames_rgb,
+            img_w=180,
+            img_h=240,
+            run_vlm=True,
+            gemini_api_key="dummy-key",
+        )
+
+    assert res["total_reps"] == 8
+    for af in res["alignment_frames"]:
+        assert "elbow_deg" not in af["metrics"]
+        assert "shoulder_abduction_deg" not in af["metrics"]
+        assert "hip_deg" in af["metrics"]
+        assert "knee_deg" in af["metrics"]
+        assert "torso_deg" in af["metrics"]

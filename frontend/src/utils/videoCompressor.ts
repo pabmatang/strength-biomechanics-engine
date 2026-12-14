@@ -598,7 +598,7 @@ export function formatAlignmentMetric(key: string, val: number): { label: string
   if (k === 'shoulder_abduction' || k === 'shoulder_abduction_deg' || k === 'shoulder') {
     return { label: 'Abducción de hombro', formatted: `${Math.round(val)}°` };
   }
-  if (k === 'torso_lean_deg' || k === 'torso') {
+  if (k === 'torso_lean_deg' || k === 'torso_deg' || k === 'torso') {
     return { label: 'Inclinación de torso', formatted: `${Math.round(val)}°` };
   }
   if (k === 'knee_deg' || k === 'knee') {
@@ -614,6 +614,46 @@ export function formatAlignmentMetric(key: string, val: number): { label: string
     return { label: 'Inclinación de antebrazo', formatted: `${Math.round(val * 100)}%` };
   }
   return { label: key.replace(/_deg$/, '').replace(/_/g, ' '), formatted: `${Math.round(val)}°` };
+}
+
+export const DEFAULT_TECHNIQUE_ACCORDIONS = {
+  alignment: true,
+  moment: false,
+  cues: false,
+  stimulus: true,
+} as const;
+
+/**
+ * Filter alignment metric pills by exercise region (hide elbow/shoulder on lower-body/hinge,
+ * hide knee/ankle on upper-body, and hide grip/forearm unless camera_plane === 'frontal').
+ */
+export function shouldDisplayAlignmentMetric(
+  metricKey: string,
+  exerciseStr: string,
+  cameraPlane?: string
+): boolean {
+  const k = metricKey.toLowerCase();
+  if (cameraPlane !== 'frontal' && (k === 'grip_ratio' || k === 'forearm_inward')) {
+    return false;
+  }
+  const isLowerOrHinge = /romanian_deadlift|deadlift|peso_muerto|squat|sentadilla|leg_press|prensa|hip_thrust|leg_extension|leg_curl|curl_femoral|back_extension|glute|calf|gemelo|adductor|abductor|lunge|zancada/i.test(
+    exerciseStr || ''
+  );
+  if (isLowerOrHinge) {
+    return (
+      k === 'hip_deg' ||
+      k === 'hip' ||
+      k === 'knee_deg' ||
+      k === 'knee' ||
+      k === 'torso_deg' ||
+      k === 'torso_lean_deg' ||
+      k === 'torso'
+    );
+  }
+  if (k === 'knee_deg' || k === 'knee' || k === 'ankle_deg' || k === 'ankle') {
+    return false;
+  }
+  return true;
 }
 
 /**

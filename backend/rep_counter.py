@@ -83,7 +83,7 @@ def smooth_1d_savgol(
     if n < 5:
         return arr.copy()
     if person_present_mask is not None and len(person_present_mask) == n:
-        bridged = _fill_short_false_gaps(person_present_mask, max(2, int(round(0.60 * effective_fps))))
+        bridged = _fill_short_false_gaps(person_present_mask, max(2, int(round(0.50 * effective_fps))))
         active_mask = np.zeros(n, dtype=bool)
         active_mask[valid_start : valid_end + 1] = bridged[valid_start : valid_end + 1]
         active_idxs = np.where(active_mask)[0]
@@ -259,7 +259,7 @@ def count_reps_sliding_window(
     pca_seg = pca_smooth[valid_start : valid_end + 1]
     norm_seg = np.clip((pca_seg - p5) / max(1e-6, norm_scale), 0.0, 1.5)
 
-    prom = 0.18
+    prom = 0.20
     min_dist = max(3, int(round(0.65 * effective_fps)))
     pad_w = min(4, len(norm_seg) - 1)
     norm_pad = np.pad(norm_seg, pad_width=pad_w, mode="reflect") if pad_w >= 1 else norm_seg

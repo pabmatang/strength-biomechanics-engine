@@ -59,7 +59,7 @@ import {
 import { ResistanceCurveEditor } from './ResistanceCurveEditor';
 import { type MachineResistanceProfile } from '../utils/machinePhysicsEngine';
 import { isSuperUserMode } from '../utils/superuserCurveStore';
-import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric, createFrozenTrimRange, resolveEffectivePlayerRange, type FrozenTrimRange } from '../utils/videoCompressor';
+import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric, createFrozenTrimRange, resolveEffectivePlayerRange, shouldDisplayAlignmentMetric, DEFAULT_TECHNIQUE_ACCORDIONS, type FrozenTrimRange } from '../utils/videoCompressor';
 import {
   analyzeVideoWithModal,
   requestCoachReviewWithModal,
@@ -1335,6 +1335,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   ) => {
     try {
       setPipelineState('analyzing');
+      setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
+      setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
       setPipelineMessage('Procesando cinemática clínica en GPU Serverless (YOLO11n + ViTPose-Base FP16)...');
 
       const manualActive = typeof isManual === 'boolean' ? isManual : isManualOverrideRef.current;
@@ -1389,6 +1391,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         setBackendReadyWhileCheckIn(false);
         pendingAnalysisResultRef.current = null;
         setHasSuggestedActiveWindow(false);
+        setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);
+        setAccCuesOpen(DEFAULT_TECHNIQUE_ACCORDIONS.cues);
 
         const detectedName = resData.vlm_analysis?.detected_exercise_name || (resData as any).detected_exercise_type;
         if (detectedName && !manualActive && !catalogMachine && (!defaultExerciseId || defaultExerciseId === 'auto')) {
@@ -4287,7 +4291,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                                           mVal !== null &&
                                           mVal !== undefined &&
                                           !Number.isNaN(Number(mVal)) &&
-                                          (analysisData?.camera_plane === 'frontal' || (mKey !== 'grip_ratio' && mKey !== 'forearm_inward'))
+                                          shouldDisplayAlignmentMetric(mKey, exStr, analysisData?.camera_plane)
                                         )
                                         .map(([mKey, mVal]) => {
                                           const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));

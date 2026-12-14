@@ -402,6 +402,7 @@ REGLAS OBLIGATORIAS:
    - Si un disco o pantalón ancho tapa parcialmente la rodilla o cadera en RDL, infiere la alineación real muslo-espinilla en lugar de inventar una flexión extrema imposible.
    - Si una articulación queda totalmente fuera del encuadre, devuelve null en su ángulo en vez de inventar un número.
    - Todo ángulo articular interno no nulo debe estar estrictamente entre 0 y 180 grados.
+   - El ángulo de cadera (hip_angle) es el ángulo interno entre la línea del torso (hombro–cadera) y el fémur (cadera–rodilla): de pie erguido es ~170°–180° y en el fondo de un RDL con el torso casi paralelo al suelo es ~65°–95° (no ~110°).
 2. REGLAS BIOMECÁNICAS POR PATRÓN:
    - PESO MUERTO RUMANO / BISAGRA (romanian_deadlift, deadlift):
      * Evalúa knee_angle en Imagen 1 (Fondo):

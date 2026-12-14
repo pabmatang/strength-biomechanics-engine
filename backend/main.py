@@ -1976,6 +1976,155 @@ def sample_video_frames(
                 frames_rgb[idx_fr] = apply_rotation_to_frame(frames_rgb[idx_fr], video_rot)
     return frames_rgb, timestamps, total_dur_ret
 
+def track_primary_subject_corridor(
+    all_frame_detections: List[List[Tuple[List[float], float]]],
+    eff_w: int,
+    eff_h: int,
+) -> Tuple[List[List[float]], List[float]]:
+    """
+    Global primary subject selection + strict spatial corridor tracking.
+    Prevents jumping to edge bystanders when plates occlude the athlete.
+    """
+    n_frames = len(all_frame_detections)
+    if n_frames == 0:
+        return [], []
+
+    w_f = float(max(1, eff_w))
+    h_f = float(max(1, eff_h))
+    frame_area_tot = max(1.0, w_f * h_f)
+
+    # Step A: Global primary subject selection across evenly sampled frames
+    sample_count = min(n_frames, 45)
+    sample_idxs = (
+        list(range(n_frames))
+        if n_frames <= sample_count
+        else sorted(set(int(round(i * (n_frames - 1) / (sample_count - 1))) for i in range(sample_count)))
+    )
+
+    clusters: List[Dict[str, Any]] = []
+    for f_idx in sample_idxs:
+        for b_cand, _sc in all_frame_detections[f_idx]:
+            bw = max(1.0, b_cand[2] - b_cand[0])
+            bh = max(1.0, b_cand[3] - b_cand[1])
+            cx = (b_cand[0] + b_cand[2]) * 0.5
+            cy = (b_cand[1] + b_cand[3]) * 0.5
+            area = bw * bh
+
+            best_cl = None
+            best_dist = 1e9
+            for cl in clusters:
+                if f_idx in cl["frames"]:
+                    continue
+                area_ratio = area / max(1.0, cl["mean_area"])
+                dx = abs(cx - cl["mean_cx"]) / w_f
+                if dx <= 0.16 and 0.35 <= area_ratio <= 2.8 and dx < best_dist:
+                    best_dist = dx
+                    best_cl = cl
+            if best_cl is not None:
+                n_prev = len(best_cl["boxes"])
+                best_cl["boxes"].append(b_cand)
+                best_cl["frames"].add(f_idx)
+                best_cl["mean_cx"] = (best_cl["mean_cx"] * n_prev + cx) / (n_prev + 1)
+                best_cl["mean_cy"] = (best_cl["mean_cy"] * n_prev + cy) / (n_prev + 1)
+                best_cl["mean_area"] = (best_cl["mean_area"] * n_prev + area) / (n_prev + 1)
+            else:
+                clusters.append(
+                    {
+                        "boxes": [b_cand],
+                        "frames": {f_idx},
+                        "mean_cx": cx,
+                        "mean_cy": cy,
+                        "mean_area": area,
+                    }
+                )
+
+    best_cluster = None
+    best_cluster_score = -1.0
+    n_sampled = max(1, len(sample_idxs))
+    for cl in clusters:
+        cx_norm = cl["mean_cx"] / w_f
+        centrality = max(0.05, 1.0 - abs(cx_norm - 0.5) * 1.6)
+        area_norm = cl["mean_area"] / frame_area_tot
+        stability = len(cl["frames"]) / float(n_sampled)
+        edge_penalty = 0.15 if (cx_norm < 0.22 or cx_norm > 0.78) else 1.0
+        cl_score = (centrality ** 1.5) * (area_norm ** 0.75) * (0.25 + 0.75 * stability) * edge_penalty
+        if cl_score > best_cluster_score:
+            best_cluster_score = cl_score
+            best_cluster = cl
+
+    if best_cluster is not None:
+        home_cx = float(best_cluster["mean_cx"])
+        home_cy = float(best_cluster["mean_cy"])
+        home_area = float(best_cluster["mean_area"])
+        last_valid_box = list(best_cluster["boxes"][0])
+    else:
+        home_cx = w_f * 0.5
+        home_cy = h_f * 0.5
+        home_area = frame_area_tot * 0.20
+        last_valid_box = [0.0, 0.0, w_f, h_f]
+
+    def _expand_box_10pct(box: List[float]) -> List[float]:
+        bw = max(1.0, box[2] - box[0])
+        bh = max(1.0, box[3] - box[1])
+        px = 0.05 * bw
+        py = 0.05 * bh
+        return [
+            max(0.0, box[0] - px),
+            max(0.0, box[1] - py),
+            min(w_f, box[2] + px),
+            min(h_f, box[3] + py),
+        ]
+
+    # Step B: Strict spatial corridor per frame + occlusion fallback (+10% bbox reuse)
+    raw_tracked_boxes: List[List[float]] = []
+    matched_confs: List[float] = []
+    max_cx_dev = 0.22 * w_f
+    min_corridor_area = 0.45 * home_area
+    ema_alpha = 0.08
+
+    for f_idx in range(n_frames):
+        p_candidates = all_frame_detections[f_idx]
+        valid_cands = []
+        prev_b = last_valid_box
+        prev_area = max(1.0, (prev_b[2] - prev_b[0]) * (prev_b[3] - prev_b[1]))
+
+        for b, score in p_candidates:
+            cand_cx = (b[0] + b[2]) * 0.5
+            cand_cy = (b[1] + b[3]) * 0.5
+            cand_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
+
+            # Mandatory corridor rejection: edge/far/small bystander
+            if abs(cand_cx - home_cx) > max_cx_dev or cand_area < min_corridor_area:
+                continue
+
+            ix1 = max(prev_b[0], b[0])
+            iy1 = max(prev_b[1], b[1])
+            ix2 = min(prev_b[2], b[2])
+            iy2 = min(prev_b[3], b[3])
+            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+            iou = inter / (prev_area + cand_area - inter)
+            home_dist_norm = abs(cand_cx - home_cx) / w_f
+            match_score = iou * 0.70 - home_dist_norm * 0.30
+            valid_cands.append((match_score, b, float(score), cand_cx, cand_cy, cand_area))
+
+        if valid_cands:
+            valid_cands.sort(key=lambda x: x[0], reverse=True)
+            _, best_b, best_conf, c_cx, c_cy, c_area = valid_cands[0]
+            last_valid_box = list(best_b)
+            home_cx = (1.0 - ema_alpha) * home_cx + ema_alpha * c_cx
+            home_cy = (1.0 - ema_alpha) * home_cy + ema_alpha * c_cy
+            home_area = (1.0 - ema_alpha) * home_area + ema_alpha * c_area
+            min_corridor_area = 0.45 * home_area
+            raw_tracked_boxes.append(list(best_b))
+            matched_confs.append(best_conf)
+        else:
+            # Occlusion (e.g. barbell plates): NEVER switch to bystander; reuse last valid box (+10%)
+            raw_tracked_boxes.append(_expand_box_10pct(last_valid_box))
+            matched_confs.append(0.0)
+
+    return raw_tracked_boxes, matched_confs
+
+
 def detect_content_bbox(frame: np.ndarray, threshold: int = 15) -> Tuple[int, int, int, int]:
     """Detect non-black bounding box to strip pillarboxing/letterboxing."""
     gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) if len(frame.shape) == 3 else frame
@@ -2159,142 +2308,14 @@ def run_inference_batches(
     t_pose_start = time.time()
 
     # ---------------------------------------------------------------------
-    # Pass 2: Strict Temporal Athlete Tracking across ALL frames
+    # Pass 2: Global Primary Subject Selection + Strict Corridor Lock
     # ---------------------------------------------------------------------
-    # Step A: Identify and lock the primary active athlete during initial frames
-    init_window = min(25, n_frames)
-    tracklets = []
-    for f_idx in range(init_window):
-        cands = all_frame_detections[f_idx]
-        unmatched_cands = list(cands)
-        for trk in tracklets:
-            last_b = trk['boxes'][-1]
-            best_iou = 0.0
-            best_cand_idx = -1
-            for idx, (b_cand, score) in enumerate(unmatched_cands):
-                ix1 = max(last_b[0], b_cand[0])
-                iy1 = max(last_b[1], b_cand[1])
-                ix2 = min(last_b[2], b_cand[2])
-                iy2 = min(last_b[3], b_cand[3])
-                inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-                a1 = max(1.0, (last_b[2] - last_b[0]) * (last_b[3] - last_b[1]))
-                a2 = max(1.0, (b_cand[2] - b_cand[0]) * (b_cand[3] - b_cand[1]))
-                iou_val = inter / (a1 + a2 - inter)
-                if iou_val > best_iou:
-                    best_iou = iou_val
-                    best_cand_idx = idx
-            if best_cand_idx >= 0 and best_iou >= 0.30:
-                b_cand, score = unmatched_cands.pop(best_cand_idx)
-                trk['boxes'].append(b_cand)
-                trk['frames'].append(f_idx)
-        for b_cand, score in unmatched_cands:
-            tracklets.append({'boxes': [b_cand], 'frames': [f_idx]})
-
-    # Select the tracklet with greatest active movement and horizontal centering
-    best_metric = -1.0
-    locked_athlete_box = None
-    for trk in tracklets:
-        if len(trk['boxes']) < 2:
-            continue
-        motion = 0.0
-        cxs, cys, areas = [], [], []
-        for i in range(1, len(trk['boxes'])):
-            b_prev = trk['boxes'][i-1]
-            b_curr = trk['boxes'][i]
-            c1 = ((b_prev[0] + b_prev[2]) / 2.0, (b_prev[1] + b_prev[3]) / 2.0)
-            c2 = ((b_curr[0] + b_curr[2]) / 2.0, (b_curr[1] + b_curr[3]) / 2.0)
-            motion += math.hypot(c2[0] - c1[0], c2[1] - c1[1])
-            cxs.append(c2[0])
-            cys.append(c2[1])
-            areas.append((b_curr[2] - b_curr[0]) * (b_curr[3] - b_curr[1]))
-        mean_cx_norm = (sum(cxs) / len(cxs)) / float(eff_w) if cxs else 0.5
-        horiz_centering = max(0.1, 1.0 - 1.5 * abs(mean_cx_norm - 0.5))
-        metric = (motion + 15.0) * (horiz_centering ** 2) * (np.mean(areas) ** 0.5 if areas else 1.0)
-        if metric > best_metric:
-            best_metric = metric
-            locked_athlete_box = trk['boxes'][0]
-
-    # Fallback if no multi-frame tracklet formed: scan first 45 frames for largest centered person
-    if locked_athlete_box is None:
-        best_fb_score = -1.0
-        for _f_scan in range(min(n_frames, 45)):
-            for _b, _sc in all_frame_detections[_f_scan]:
-                _bw = max(1.0, _b[2] - _b[0])
-                _bh = max(1.0, _b[3] - _b[1])
-                _cx_n = ((_b[0] + _b[2]) * 0.5) / float(max(1, eff_w))
-                _cent = max(0.15, 1.0 - 1.4 * abs(_cx_n - 0.5))
-                _sc_val = (_bw * _bh) * (_cent ** 2) * max(0.3, float(_sc))
-                if _sc_val > best_fb_score:
-                    best_fb_score = _sc_val
-                    locked_athlete_box = _b
-        if locked_athlete_box is None:
-            locked_athlete_box = [0.0, 0.0, float(eff_w), float(eff_h)]
-
-    # Step B: Track strictly with IoU >= 0.35 lock, prohibiting jumps to spotters/third parties
-    # (while allowing recovery if initial lock was a tiny edge bystander and a large centered athlete appears)
-    raw_tracked_boxes = []
-    matched_confs = []
-    tracked_box = locked_athlete_box
-    unmatched_streak = 0
-    frame_area_tot = float(max(1, eff_w * eff_h))
-
-    for f_idx in range(n_frames):
-        p_candidates = all_frame_detections[f_idx]
-        prev_b = tracked_box
-        prev_cx = (prev_b[0] + prev_b[2]) / 2.0
-        prev_cy = (prev_b[1] + prev_b[3]) / 2.0
-        prev_area = max(1.0, (prev_b[2] - prev_b[0]) * (prev_b[3] - prev_b[1]))
-
-        valid_cands = []
-        for b, score in p_candidates:
-            cand_cx = (b[0] + b[2]) / 2.0
-            cand_cy = (b[1] + b[3]) / 2.0
-            norm_center_dist = math.hypot(cand_cx - prev_cx, cand_cy - prev_cy) / float(max(eff_w, eff_h))
-            
-            ix1 = max(prev_b[0], b[0])
-            iy1 = max(prev_b[1], b[1])
-            ix2 = min(prev_b[2], b[2])
-            iy2 = min(prev_b[3], b[3])
-            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-            cand_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
-            iou = inter / (prev_area + cand_area - inter)
-
-            # Strict association (Subject Lock): require IoU >= 0.35, close spatial continuity,
-            # and reject any sudden jump > 25% of frame width in 1 frame (bystander passing behind)
-            horiz_jump_ratio = abs(cand_cx - prev_cx) / float(max(1, eff_w))
-            if iou >= 0.35 and norm_center_dist < 0.25 and horiz_jump_ratio <= 0.25:
-                # Rank primarily by IoU and distance, detector score is NOT allowed to cause jumps to bystanders
-                match_score = iou * 0.85 - norm_center_dist * 0.15
-                valid_cands.append((match_score, b, float(score)))
-
-        frame_conf = 0.0
-        if len(valid_cands) > 0:
-            valid_cands.sort(key=lambda x: x[0], reverse=True)
-            tracked_box = valid_cands[0][1]
-            frame_conf = valid_cands[0][2]
-            unmatched_streak = 0
-        else:
-            unmatched_streak += 1
-            # Recovery if locked box was a tiny edge bystander or lost for >= 10 frames and a centered athlete is present
-            if (prev_area < 0.08 * frame_area_tot or unmatched_streak >= 10) and len(p_candidates) > 0:
-                best_rec = None
-                best_rec_score = -1.0
-                for b, score in p_candidates:
-                    c_area = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
-                    c_cx_n = ((b[0] + b[2]) * 0.5) / float(max(1, eff_w))
-                    if c_area >= 0.08 * frame_area_tot and c_area >= 1.8 * prev_area and 0.15 <= c_cx_n <= 0.85:
-                        r_sc = c_area * max(0.2, 1.0 - 1.4 * abs(c_cx_n - 0.5))
-                        if r_sc > best_rec_score:
-                            best_rec_score = r_sc
-                            best_rec = (b, float(score))
-                if best_rec is not None:
-                    tracked_box, frame_conf = best_rec
-                    unmatched_streak = 0
-        # If no box meets IoU >= 0.35, maintain tracked_box (smooth interpolation/persistence)
-        raw_tracked_boxes.append(tracked_box)
-        matched_confs.append(frame_conf)
-
-    raw_tracked_boxes = np.array(raw_tracked_boxes, dtype=np.float32)
+    raw_tracked_boxes_list, matched_confs = track_primary_subject_corridor(
+        all_frame_detections=all_frame_detections,
+        eff_w=eff_w,
+        eff_h=eff_h,
+    )
+    raw_tracked_boxes = np.array(raw_tracked_boxes_list, dtype=np.float32)
 
     # ---------------------------------------------------------------------
     # Pass 3: Moving Average Smoothing (window = 5) & Tight Padding (0.12 / 0.15)
@@ -4742,7 +4763,7 @@ def process_kinematics(
                 else:
                     notes.append(f"Ángulo de codo ({el_deg:.0f}°) alineado con la línea de tracción.")
         else:
-            angles_dict = {"knee_deg": kn_deg, "hip_deg": hp_deg}
+            angles_dict = {"knee_deg": kn_deg, "hip_deg": hp_deg, "torso_deg": torso_deg}
             overlays = [
                 {"from": "shoulder", "to": "hip", "label": f"Cadera {hp_deg:.0f}°"},
                 {"from": "hip", "to": "knee", "label": f"Rodilla {kn_deg:.0f}°"},
@@ -4869,16 +4890,22 @@ def process_kinematics(
     elif _hybrid_tech_audit is not None:
         def _vlm_metrics_dict(ev) -> Dict[str, Any]:
             out_m: Dict[str, Any] = {}
-            if ev.elbow_angle is not None:
-                out_m["elbow_deg"] = int(ev.elbow_angle)
-            if ev.shoulder_abduction is not None:
-                out_m["shoulder_abduction_deg"] = int(ev.shoulder_abduction)
-            if ev.hip_angle is not None:
-                out_m["hip_deg"] = int(ev.hip_angle)
-            if ev.knee_angle is not None:
-                out_m["knee_deg"] = int(ev.knee_angle)
-            if ev.torso_inclination is not None:
-                out_m["torso_deg"] = int(ev.torso_inclination)
+            if is_upper_body:
+                if ev.elbow_angle is not None:
+                    out_m["elbow_deg"] = int(ev.elbow_angle)
+                if ev.shoulder_abduction is not None:
+                    out_m["shoulder_abduction_deg"] = int(ev.shoulder_abduction)
+                if ev.hip_angle is not None:
+                    out_m["hip_deg"] = int(ev.hip_angle)
+                if ev.torso_inclination is not None:
+                    out_m["torso_deg"] = int(ev.torso_inclination)
+            else:
+                if ev.hip_angle is not None:
+                    out_m["hip_deg"] = int(ev.hip_angle)
+                if ev.knee_angle is not None:
+                    out_m["knee_deg"] = int(ev.knee_angle)
+                if ev.torso_inclination is not None:
+                    out_m["torso_deg"] = int(ev.torso_inclination)
             return out_m
 
         _t0_clip_v = float(timestamps[0]) if timestamps else 0.0

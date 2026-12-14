@@ -17,6 +17,8 @@ import {
   formatAlignmentMetric,
   createFrozenTrimRange,
   resolveEffectivePlayerRange,
+  shouldDisplayAlignmentMetric,
+  DEFAULT_TECHNIQUE_ACCORDIONS,
 } from '../utils/videoCompressor';
 import { MAX_ANALYSIS_CLIP_SECONDS, ANALYSIS_VIEW_TABS } from '../components/VideoPoseAnalysisModal';
 
@@ -170,7 +172,24 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(modalSrc).toContain('const [accAlignmentOpen, setAccAlignmentOpen] = useState<boolean>(true);');
     expect(modalSrc).toContain('const [accMomentOpen, setAccMomentOpen] = useState<boolean>(false);');
     expect(modalSrc).toContain('const [accCuesOpen, setAccCuesOpen] = useState<boolean>(false);');
+    expect(modalSrc).toContain('setAccMomentOpen(DEFAULT_TECHNIQUE_ACCORDIONS.moment);');
+    expect(DEFAULT_TECHNIQUE_ACCORDIONS.moment).toBe(false);
+    expect(DEFAULT_TECHNIQUE_ACCORDIONS.cues).toBe(false);
+    expect(DEFAULT_TECHNIQUE_ACCORDIONS.alignment).toBe(true);
     expect(modalSrc).toContain("activeView === 'intensity' && analysisData && analysisData.analysis_quality !== 'insufficient' && analysisData.repetitions_summary.length > 0");
     expect(modalSrc).toContain('REP #${currentFrame.rep_number} · ${phaseLabel} · ${relVelPct}% vel.');
+  });
+
+  it('filters irrelevant angle pills by exercise region in Alineación Clave', () => {
+    expect(shouldDisplayAlignmentMetric('hip_deg', 'romanian_deadlift', 'lateral_right')).toBe(true);
+    expect(shouldDisplayAlignmentMetric('knee_deg', 'romanian_deadlift', 'lateral_right')).toBe(true);
+    expect(shouldDisplayAlignmentMetric('torso_deg', 'romanian_deadlift', 'lateral_right')).toBe(true);
+    expect(shouldDisplayAlignmentMetric('elbow_deg', 'romanian_deadlift', 'lateral_right')).toBe(false);
+    expect(shouldDisplayAlignmentMetric('shoulder_abduction_deg', 'romanian_deadlift', 'lateral_right')).toBe(false);
+
+    expect(shouldDisplayAlignmentMetric('elbow_deg', 'incline_press', 'frontal')).toBe(true);
+    expect(shouldDisplayAlignmentMetric('grip_ratio', 'incline_press', 'frontal')).toBe(true);
+    expect(shouldDisplayAlignmentMetric('knee_deg', 'incline_press', 'frontal')).toBe(false);
+    expect(shouldDisplayAlignmentMetric('ankle_deg', 'incline_press', 'frontal')).toBe(false);
   });
 });
