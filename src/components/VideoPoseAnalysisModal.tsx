@@ -485,6 +485,7 @@ interface SnapshotViewerProps {
   jointsPeak?: Record<string, [number, number]>;
   stretchLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
   peakLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
+  vectorRendered?: boolean;
   loadType?: string;
   isUpperBody: boolean;
   exerciseType?: string;
@@ -555,13 +556,14 @@ const SingleSnapshotCanvas: React.FC<{
   b64: string;
   joints?: Record<string, [number, number]>;
   backendLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
+  vectorRendered?: boolean;
   loadType?: string;
   isUpperBody: boolean;
   exerciseType?: string;
   isCalibrating: boolean;
   pulleyOrigin: { x: number; y: number } | null;
   onSetPulleyOrigin: (pt: { x: number; y: number }) => void;
-}> = ({ title, badge, b64, joints, backendLeverPct, loadType, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
+}> = ({ title, badge, b64, joints, backendLeverPct, vectorRendered, loadType, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [leverInfo, setLeverInfo] = useState<LeverInfo | null>(null);
@@ -580,6 +582,23 @@ const SingleSnapshotCanvas: React.FC<{
       canvas.height = img.naturalHeight || 360;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      // When backend already rendered clean cv2.LINE_AA VLM vector overlay (and not calibrating pulley), skip noisy 2D skeleton redraw
+      if (vectorRendered && !pulleyOrigin) {
+        const { joint1, joint2, primary } = getLeverJointLabels(exerciseType, isUpperBody);
+        const ratioText = backendLeverPct
+          ? (backendLeverPct.tension_minimal
+              ? (backendLeverPct.label || 'Tensión mínima (carga alineada sobre el eje)')
+              : `${joint1}: ${Math.round(backendLeverPct.primary_pct)}% · ${joint2}: ${Math.round(backendLeverPct.secondary_pct)}%`)
+          : `${joint1}: 70% · ${joint2}: 30%`;
+        setLeverInfo({
+          distPx: Math.round(canvas.width * 0.18),
+          ratioText,
+          mode: 'gravity',
+          targetJointName: primary === 'knee' ? 'Rodilla' : (isUpperBody ? 'Hombro' : 'Cadera')
+        });
+        return;
+      }
 
       const px = (nx: number) => nx * canvas.width;
       const py = (ny: number) => ny * canvas.height;
@@ -796,7 +815,7 @@ const SingleSnapshotCanvas: React.FC<{
         });
       }
     };
-  }, [b64, joints, backendLeverPct, isUpperBody, pulleyOrigin, isCalibrating, exerciseType]);
+  }, [b64, joints, backendLeverPct, vectorRendered, isUpperBody, pulleyOrigin, isCalibrating, exerciseType]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!isCalibrating) return;
@@ -862,6 +881,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
   jointsPeak,
   stretchLeverPct,
   peakLeverPct,
+  vectorRendered,
   loadType,
   isUpperBody,
   exerciseType,
@@ -889,6 +909,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
               b64={stretchB64}
               joints={jointsStretch}
               backendLeverPct={stretchLeverPct}
+              vectorRendered={vectorRendered}
               loadType={loadType}
               isUpperBody={isUpperBody}
               exerciseType={exerciseType}
@@ -904,6 +925,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
               b64={peakB64}
               joints={jointsPeak}
               backendLeverPct={peakLeverPct}
+              vectorRendered={vectorRendered}
               loadType={loadType}
               isUpperBody={isUpperBody}
               exerciseType={exerciseType}
@@ -920,6 +942,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
           b64={stretchB64}
           joints={jointsStretch}
           backendLeverPct={stretchLeverPct}
+          vectorRendered={vectorRendered}
           loadType={loadType}
           isUpperBody={isUpperBody}
           exerciseType={exerciseType}
@@ -934,6 +957,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
           b64={peakB64}
           joints={jointsPeak}
           backendLeverPct={peakLeverPct}
+          vectorRendered={vectorRendered}
           loadType={loadType}
           isUpperBody={isUpperBody}
           exerciseType={exerciseType}
@@ -4258,7 +4282,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                                   {(af.metrics || af.angles) && (
                                     <div className="flex flex-wrap gap-1">
                                       {Object.entries(af.metrics || af.angles || {})
-                                        .filter(([mKey]) => analysisData?.camera_plane === 'frontal' || (mKey !== 'grip_ratio' && mKey !== 'forearm_inward'))
+                                        .filter(([mKey, mVal]) =>
+                                          mVal !== null &&
+                                          mVal !== undefined &&
+                                          !Number.isNaN(Number(mVal)) &&
+                                          (analysisData?.camera_plane === 'frontal' || (mKey !== 'grip_ratio' && mKey !== 'forearm_inward'))
+                                        )
                                         .map(([mKey, mVal]) => {
                                           const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
                                           return (
@@ -4342,12 +4371,13 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         )}
                       </div>
                       <SnapshotViewer
-                        stretchB64={analysisData?.snapshot_stretch_b64}
-                        peakB64={analysisData?.snapshot_peak_b64}
+                        stretchB64={analysisData?.radiography?.stretch_snapshot_b64 || analysisData?.snapshot_stretch_b64}
+                        peakB64={analysisData?.radiography?.peak_snapshot_b64 || analysisData?.snapshot_peak_b64}
                         jointsStretch={analysisData?.joints_stretch}
                         jointsPeak={analysisData?.joints_peak}
                         stretchLeverPct={analysisData?.radiography?.stretch_lever_pct}
                         peakLeverPct={analysisData?.radiography?.peak_lever_pct}
+                        vectorRendered={Boolean(analysisData?.radiography?.vector_rendered)}
                         loadType={activeExercise.loadType}
                         isUpperBody={isUpperBody}
                         exerciseType={exStr}

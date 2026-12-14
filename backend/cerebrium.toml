@@ -1,7 +1,7 @@
 [cerebrium.deployment]
 name = "biomechanics-engine"
 python_version = "3.11"
-include = ["main.py", "rep_counter.py", "cerebrium.toml"]
+include = ["main.py", "rep_counter.py", "vlm_coach.py", "cerebrium.toml"]
 exclude = [".*", "__pycache__", "*.pyc", "motionbert_3d.py"]
 
 [cerebrium.hardware]
@@ -37,3 +37,4 @@ pydantic = ">=2.0.0"
 requests = ">=2.31.0"
 av = ">=12.0.0"
 ultralytics = ">=8.3.0"
+google-genai = ">=1.0.0"

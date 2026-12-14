@@ -33,6 +33,12 @@ from PIL import Image
 from transformers import AutoImageProcessor, AutoModelForObjectDetection, VitPoseForPoseEstimation
 import requests
 from rep_counter import select_end_effector, compute_pca1_signal, count_reps_sliding_window, smooth_1d_savgol
+from vlm_coach import (
+    select_keyframes_vlm,
+    analyze_technique_vlm,
+    render_moment_arm_overlay,
+    _get_vlm_model,
+)
 
 # ---------------------------------------------------------------------------
 # 1. Hardware Detection & Global Model Initialization
@@ -4746,9 +4752,168 @@ def process_kinematics(
             "notes": notes[:2],
         }
 
+    vlm_result = None
+    vlm_used = False
+    vlm_error = None
+    vlm_mode = "deterministic"
+    vlm_model_used = None
+    vlm_anchors_received = False
+    vlm_select_s = 0.0
+    vlm_analyze_s = 0.0
+    _hybrid_tech_audit = None
+
+    _vlm_api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY")
+    if run_vlm and _vlm_api_key and frames_rgb and len(frames_rgb) > 0:
+        try:
+            _t_vsel = time.time()
+            _clip_dur_expected = float(timestamps[-1] - timestamps[0]) if len(timestamps) > 1 else 0.0
+            _kf_sel, _vlm_fs, _vlm_fp, _vlm_ts_s, _vlm_ts_p = select_keyframes_vlm(
+                frames_rgb=frames_rgb,
+                timestamps=timestamps,
+                repetitions_summary=repetitions_summary,
+                exercise_name=exercise_name or exercise_type,
+                exercise_family=exercise_family,
+                api_key=_vlm_api_key,
+                expected_duration_s=_clip_dur_expected,
+                timeout_s=15.0,
+            )
+            vlm_select_s = round(time.time() - _t_vsel, 3)
+
+            if not _kf_sel.scene_valid:
+                is_insufficient = True
+                analysis_quality = "insufficient"
+                quality_reason = _kf_sel.invalid_reason or "No se detecta persona entrenando en la escena."
+                snapshot_stretch_b64 = None
+                snapshot_peak_b64 = None
+                vlm_used = True
+                vlm_mode = "hybrid_vlm"
+                vlm_model_used = _get_vlm_model()
+            else:
+                f_stretch = _vlm_fs
+                f_peak = _vlm_fp
+                snapshot_stretch_b64 = encode_snapshot_jpeg_b64(frames_rgb[f_stretch], max_dim=480, quality=80)
+                snapshot_peak_b64 = encode_snapshot_jpeg_b64(frames_rgb[f_peak], max_dim=480, quality=80)
+                if _kf_sel.camera_view == "frontal":
+                    camera_plane = "frontal"
+                elif _kf_sel.camera_view in ("oblique", "rear_oblique"):
+                    camera_plane = "oblique"
+
+                _t_vana = time.time()
+                if repetitions_summary:
+                    _me_v = round(float(np.mean([float(r.get("eccentric_sec", 0.0)) for r in repetitions_summary])), 1)
+                    _mp_v = round(float(np.mean([float(r.get("pause_sec", 0.0)) for r in repetitions_summary])), 1)
+                    _mc_v = round(float(np.mean([float(r.get("concentric_sec", 0.0)) for r in repetitions_summary])), 1)
+                    _avg_t_str = f"{_me_v:.1f}s-{_mp_v:.1f}s-{_mc_v:.1f}s"
+                else:
+                    _avg_t_str = "0.0s-0.0s-0.0s"
+                _hybrid_tech_audit = analyze_technique_vlm(
+                    stretch_frame_rgb=frames_rgb[f_stretch],
+                    peak_frame_rgb=frames_rgb[f_peak],
+                    context={
+                        "exercise_name": exercise_name or exercise_type,
+                        "exercise_type": exercise_type,
+                        "machine_name": exercise_name or "Libre",
+                        "equipment": load_type,
+                        "catalog_primary_muscle": target_muscle,
+                        "total_reps": total_reps,
+                        "avg_tempo_str": _avg_t_str,
+                        "velocity_loss_pct": intensity_metrics.get("velocity_loss_pct", 0),
+                        "estimated_rir": intensity_metrics.get("estimated_rir", "2"),
+                        "camera_view": _kf_sel.camera_view,
+                    },
+                    api_key=_vlm_api_key,
+                    timeout_s=15.0,
+                )
+                vlm_analyze_s = round(time.time() - _t_vana, 3)
+                vlm_used = True
+                vlm_mode = "hybrid_vlm"
+                vlm_model_used = _get_vlm_model()
+                vlm_anchors_received = True
+        except Exception as _e_hybrid_vlm:
+            print(f"[Hybrid VLM Coach] Fallback to deterministic due to error: {_e_hybrid_vlm}")
+            vlm_error = str(_e_hybrid_vlm)
+            vlm_used = False
+            vlm_mode = "deterministic"
+            vlm_model_used = None
+            _hybrid_tech_audit = None
+
     if is_insufficient:
         alignment_frames = []
         radiography_payload = None
+    elif _hybrid_tech_audit is not None:
+        def _vlm_metrics_dict(ev) -> Dict[str, Any]:
+            out_m: Dict[str, Any] = {}
+            if ev.elbow_angle is not None:
+                out_m["elbow_deg"] = int(ev.elbow_angle)
+            if ev.shoulder_abduction is not None:
+                out_m["shoulder_abduction_deg"] = int(ev.shoulder_abduction)
+            if ev.hip_angle is not None:
+                out_m["hip_deg"] = int(ev.hip_angle)
+            if ev.knee_angle is not None:
+                out_m["knee_deg"] = int(ev.knee_angle)
+            if ev.torso_inclination is not None:
+                out_m["torso_deg"] = int(ev.torso_inclination)
+            return out_m
+
+        _t0_clip_v = float(timestamps[0]) if timestamps else 0.0
+        _ts_s_v = round(max(0.0, float(timestamps[f_stretch] - _t0_clip_v)), 2) if f_stretch < len(timestamps) else 0.0
+        _ts_p_v = round(max(0.0, float(timestamps[f_peak] - _t0_clip_v)), 2) if f_peak < len(timestamps) else 0.0
+        alignment_frames = [
+            {
+                "id": "stretch",
+                "title": "1. Punto de Máxima Tensión / Estiramiento",
+                "label": "Máxima Tensión",
+                "timestamp_sec": _ts_s_v,
+                "status": _hybrid_tech_audit.stretch_alignment.status,
+                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.stretch_alignment),
+                "clinical_note": _hybrid_tech_audit.stretch_alignment.clinical_note,
+                "snapshot_b64": snapshot_stretch_b64,
+                "joints": joints_stretch,
+            },
+            {
+                "id": "contraction",
+                "title": "2. Punto de Contracción / Bloqueo",
+                "label": "Contracción / Bloqueo",
+                "timestamp_sec": _ts_p_v,
+                "status": _hybrid_tech_audit.peak_alignment.status,
+                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.peak_alignment),
+                "clinical_note": _hybrid_tech_audit.peak_alignment.clinical_note,
+                "snapshot_b64": snapshot_peak_b64,
+                "joints": joints_peak,
+            },
+        ]
+
+        _rad_s_b64 = render_moment_arm_overlay(frames_rgb[f_stretch], _hybrid_tech_audit.stretch_lever)
+        _rad_p_b64 = render_moment_arm_overlay(frames_rgb[f_peak], _hybrid_tech_audit.peak_lever)
+
+        def _lever_split_dict(lv) -> Dict[str, Any]:
+            if lv.tension_minimal:
+                return {
+                    "primary_pct": 0.0,
+                    "secondary_pct": 0.0,
+                    "tension_minimal": True,
+                    "label": "Tensión mínima (carga alineada sobre el eje)",
+                }
+            sp = lv.moment_arm_split or []
+            p_val = float(sp[0].pct) if len(sp) >= 1 else 70.0
+            s_val = float(sp[1].pct) if len(sp) >= 2 else round(100.0 - p_val, 1)
+            return {
+                "primary_pct": round(p_val, 1),
+                "secondary_pct": round(s_val, 1),
+                "tension_minimal": False,
+            }
+
+        radiography_payload = {
+            "stretch_frame_idx": int(f_stretch),
+            "peak_frame_idx": int(f_peak),
+            "stretch_timestamp_sec": _ts_s_v,
+            "peak_timestamp_sec": _ts_p_v,
+            "stretch_snapshot_b64": _rad_s_b64 or snapshot_stretch_b64,
+            "peak_snapshot_b64": _rad_p_b64 or snapshot_peak_b64,
+            "stretch_lever_pct": _lever_split_dict(_hybrid_tech_audit.stretch_lever),
+            "peak_lever_pct": _lever_split_dict(_hybrid_tech_audit.peak_lever),
+            "vector_rendered": True,
+        }
     else:
         alignment_frames = [
             _build_alignment_frame(
@@ -4782,64 +4947,45 @@ def process_kinematics(
         }
     render_snapshots_s = round(time.time() - t_render_start, 3)
 
-    # 8.5 Layer 2: Multimodal Biomechanical Brain (Gemini Flash Video or Clinical Deterministic Audit)
-    vlm_result = None
-    vlm_used = False
-    vlm_error = None
-    vlm_mode = "deterministic"
-    vlm_model_used = None
-    if run_vlm and gemini_api_key:
-        try:
-            vlm_res, vlm_err, vlm_mode_detected, vlm_model_detected = analyze_biomechanics_with_vlm(
-                video_path=video_path,
-                exercise_type=exercise_type,
-                total_reps=total_reps,
-                intensity_metrics=intensity_metrics,
-                repetitions_summary=repetitions_summary,
-                rep_comparison=rep_comparison,
-                gemini_api_key=gemini_api_key,
-                exercise_name=exercise_name
-            )
-            if vlm_res:
-                vlm_result = vlm_res
-                vlm_used = True
-                vlm_error = None
-                vlm_mode = vlm_mode_detected
-                vlm_model_used = vlm_model_detected
-                if is_manual_override or exercise_type.lower() not in ["auto", "", "none"]:
-                    vlm_result["detected_exercise_id"] = exercise_type
-                    vlm_result["detected_exercise_name"] = exercise_name or vlm_result.get("detected_exercise_name", exercise_type.replace("_", " ").title())
-                elif vlm_result.get("detected_exercise_id"):
-                    exercise_type = vlm_result["detected_exercise_id"]
-            else:
-                vlm_used = False
-                vlm_error = vlm_err
-                vlm_mode = "fallback"
-                vlm_model_used = None
-                vlm_result = generate_deterministic_clinical_audit(
-                    exercise_type=exercise_type,
-                    body_region=body_region,
-                    total_reps=total_reps,
-                    intensity_metrics=intensity_metrics,
-                    repetitions_summary=repetitions_summary,
-                    rep_comparison=rep_comparison,
-                    exercise_name=exercise_name
-                )
-        except Exception as e_vlm:
-            print(f"[VLM Layer 2] Error during Gemini call: {e_vlm}")
-            vlm_used = False
-            vlm_error = str(e_vlm)
-            vlm_mode = "fallback"
-            vlm_model_used = None
-            vlm_result = generate_deterministic_clinical_audit(
-                exercise_type=exercise_type,
-                body_region=body_region,
-                total_reps=total_reps,
-                intensity_metrics=intensity_metrics,
-                repetitions_summary=repetitions_summary,
-                rep_comparison=rep_comparison,
-                exercise_name=exercise_name
-            )
+    # 8.5 Layer 2: Finalize vlm_result (from Hybrid VLM Coach or Deterministic Audit)
+    if _hybrid_tech_audit is not None:
+        _det_base = generate_deterministic_clinical_audit(
+            exercise_type=exercise_type,
+            body_region=body_region,
+            total_reps=total_reps,
+            intensity_metrics=intensity_metrics,
+            repetitions_summary=repetitions_summary,
+            rep_comparison=rep_comparison,
+            exercise_name=exercise_name,
+        )
+        target_muscle = _hybrid_tech_audit.primary_muscle
+        _det_base["target_muscle"] = _hybrid_tech_audit.primary_muscle
+        _det_base["stimulus_and_specificity"] = {
+            "target_muscle": _hybrid_tech_audit.primary_muscle,
+            "limiting_factor": {
+                "muscle_id": "target",
+                "muscle_name": _hybrid_tech_audit.primary_muscle,
+                "effective_set_credit": 1.0,
+                "reason": _hybrid_tech_audit.limiting_factor_reason,
+            },
+            "synergists": [s.model_dump() for s in _hybrid_tech_audit.synergists],
+            "actionable_adjustments": list(_hybrid_tech_audit.actionable_adjustments),
+        }
+        _det_cues = list(_det_base.get("timeline_cues", []))
+        _best_only = [c for c in _det_cues if c.get("badge") == "Mejor Rep"][:1]
+        _vlm_cues_mapped = []
+        for _vc in _hybrid_tech_audit.technique_cues[:2]:
+            _vlm_cues_mapped.append({
+                "rep_index": len(repetitions_summary) // 2 + 1 if repetitions_summary else 1,
+                "timestamp_sec": _ts_s_v if _vc.frame_target == "stretch" else _ts_p_v,
+                "type": _vc.type,
+                "badge": _vc.badge,
+                "message": _vc.message,
+                "technical_fix": _vc.technical_fix,
+                "affected_joint": _vc.affected_joint,
+            })
+        _det_base["timeline_cues"] = (_best_only + _vlm_cues_mapped)[:3]
+        vlm_result = _det_base
     else:
         vlm_result = generate_deterministic_clinical_audit(
             exercise_type=exercise_type,
@@ -4852,6 +4998,7 @@ def process_kinematics(
         )
 
     # Actualizar debug_pose_audit con datos del VLM para auditoría y visualización
+    debug_pose_audit["vlm_anchors_received"] = bool(vlm_anchors_received)
     debug_pose_audit["vlm_error"] = str(vlm_error) if vlm_error else None
     debug_pose_audit["vlm_mode"] = vlm_mode
     debug_pose_audit["vlm_model_used"] = vlm_model_used
@@ -5613,7 +5760,7 @@ def process_kinematics(
         if isinstance(vlm_result.get("intensity_audit"), dict):
             vlm_result["intensity_audit"]["velocity_loss_pct"] = _unified_vel_loss
         _stim = vlm_result.get("stimulus_and_specificity")
-        if is_standing_hip_hinge and any(k in ex_lower for k in ("rdl", "romanian", "deadlift", "peso_muerto", "rumano")):
+        if _hybrid_tech_audit is None and is_standing_hip_hinge and any(k in ex_lower for k in ("rdl", "romanian", "deadlift", "peso_muerto", "rumano")):
             _knee_bot = int(round(float(clean_kn[f_stretch]))) if f_stretch < len(clean_kn) else 150
             if _knee_bot >= 155:
                 _rdl_prim = "Isquiosurales (Femoral)"
@@ -5725,6 +5872,8 @@ def process_kinematics(
         "alignment_frames": alignment_frames,
         "radiography": radiography_payload,
         "_render_snapshots_s": render_snapshots_s,
+        "_vlm_select_s": vlm_select_s,
+        "_vlm_analyze_s": vlm_analyze_s,
         "timeline_cues": [] if is_insufficient else ((vlm_result.get("timeline_cues", [])[:3]) if vlm_result else []),
         "key_moments": [] if is_insufficient else ((vlm_result.get("timeline_cues", [])[:3]) if vlm_result else []),
         "alignment_and_discomfort": vlm_result.get("alignment_and_discomfort") if vlm_result else None,
@@ -6326,12 +6475,16 @@ def analyze(
         )
         total_s = round(time.time() - t_analyze_start, 3)
         render_snapshots_s = float(result.pop("_render_snapshots_s", 0.0)) if isinstance(result, dict) else 0.0
-        analysis_s = round(max(0.0, (time.time() - t_kin_start) - render_snapshots_s), 3)
+        vlm_select_s = float(result.pop("_vlm_select_s", 0.0)) if isinstance(result, dict) else 0.0
+        vlm_analyze_s = float(result.pop("_vlm_analyze_s", 0.0)) if isinstance(result, dict) else 0.0
+        analysis_s = round(max(0.0, (time.time() - t_kin_start) - render_snapshots_s - vlm_select_s - vlm_analyze_s), 3)
         timings_payload = {
             "model_load_s": MODEL_LOAD_S,
             "ffmpeg_s": ffmpeg_s,
             "det_s": LAST_INFERENCE_TIMINGS.get("det_s", 0.0),
             "pose_s": LAST_INFERENCE_TIMINGS.get("pose_s", 0.0),
+            "vlm_select_s": vlm_select_s,
+            "vlm_analyze_s": vlm_analyze_s,
             "analysis_s": analysis_s,
             "snapshots_s": render_snapshots_s,
             "render_snapshots_s": render_snapshots_s,
