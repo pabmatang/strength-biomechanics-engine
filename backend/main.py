@@ -1715,6 +1715,109 @@ def apply_rotation_to_frame(frame_rgb: np.ndarray, rotation: int) -> np.ndarray:
         return cv2.rotate(frame_rgb, cv2.ROTATE_90_COUNTERCLOCKWISE)
     return frame_rgb
 
+def apply_hybrid_rdl_lever_guard(
+    lever: Any,
+    f_idx: int,
+    primary_joints: Dict[str, Any],
+    is_standing_hip_hinge: bool,
+    ex_combined: str,
+    athlete_box: Optional[Dict[str, float]] = None,
+) -> Any:
+    """
+    Hybrid ViTPose + VLM geometric guard for Brazo de Momento:
+      1. Prioritize ViTPose wrist x (vis >= 0.50) for hand-held load_point in barbell/DB exercises.
+      2. In standing hip-hinge bottom (not tension_minimal), enforce hip_y < knee_y and
+         abs(hip_x - load_x) > abs(knee_x - load_x). If VLM hip_joint drifted onto elbow/chest,
+         replace with ViTPose hip or posterior pelvis projection so hip_pct >= 65%.
+    """
+    if lever is None:
+        return lever
+
+    from vlm_coach import AnchorPointSchema, MomentArmSplitItem
+
+    lp = lever.load_point
+    hip_pt = lever.hip_joint or lever.primary_joint
+    knee_pt = lever.knee_joint or lever.secondary_joint
+
+    # 1. Hand-held barbell/DB load_point: prioritize ViTPose wrist_x if vis >= 0.50
+    is_hand_held = any(
+        k in (ex_combined or "").lower()
+        for k in ("romanian_deadlift", "deadlift", "peso muerto", "t_bar", "bench_press", "incline_press")
+    )
+    if is_hand_held and "wrist" in primary_joints:
+        wr_sc = float(primary_joints["wrist"]["score"][f_idx])
+        if wr_sc >= 0.50:
+            wr_x_1000 = max(0, min(1000, int(round(float(primary_joints["wrist"]["x"][f_idx]) * 1000.0))))
+            lp = AnchorPointSchema(x=wr_x_1000, y=int(lp.y))
+
+    if is_standing_hip_hinge and hip_pt is not None and knee_pt is not None:
+        if hip_pt.y > knee_pt.y:
+            hip_pt, knee_pt = knee_pt, hip_pt
+
+        if not lever.tension_minimal:
+            d_hip = abs(int(lp.x) - int(hip_pt.x))
+            d_knee = abs(int(lp.x) - int(knee_pt.x))
+
+            if d_hip <= d_knee:
+                # Determine which side of load_x the athlete's posterior body sits on
+                body_dir = 0
+                if "ankle" in primary_joints and float(primary_joints["ankle"]["score"][f_idx]) >= 0.35:
+                    ak_x = int(round(float(primary_joints["ankle"]["x"][f_idx]) * 1000.0))
+                    if ak_x != lp.x:
+                        body_dir = 1 if ak_x > lp.x else -1
+                if body_dir == 0 and int(knee_pt.x) != int(lp.x):
+                    body_dir = 1 if int(knee_pt.x) > int(lp.x) else -1
+                if body_dir == 0:
+                    body_dir = 1
+
+                replaced = False
+                if "hip" in primary_joints and float(primary_joints["hip"]["score"][f_idx]) >= 0.45:
+                    vit_hx = max(0, min(1000, int(round(float(primary_joints["hip"]["x"][f_idx]) * 1000.0))))
+                    vit_hy = max(0, min(1000, int(round(float(primary_joints["hip"]["y"][f_idx]) * 1000.0))))
+                    if abs(vit_hx - int(lp.x)) > d_knee and vit_hy < int(knee_pt.y):
+                        hip_pt = AnchorPointSchema(x=vit_hx, y=vit_hy)
+                        replaced = True
+
+                if not replaced:
+                    min_proj_dist = max(int(round(d_knee * 2.5)), d_knee + 140)
+                    if athlete_box and "cx" in athlete_box and "bw" in athlete_box:
+                        post_edge_x = int(round((float(athlete_box["cx"]) + body_dir * 0.35 * float(athlete_box["bw"])) * 1000.0))
+                        if abs(post_edge_x - int(lp.x)) > d_knee:
+                            min_proj_dist = max(min_proj_dist, abs(post_edge_x - int(lp.x)))
+                    proj_hx = max(20, min(980, int(lp.x) + body_dir * min_proj_dist))
+                    hip_pt = AnchorPointSchema(x=proj_hx, y=min(int(hip_pt.y), int(knee_pt.y) - 40))
+
+            d_hip_final = abs(int(lp.x) - int(hip_pt.x))
+            d_knee_final = abs(int(lp.x) - int(knee_pt.x))
+            tot_d = d_hip_final + d_knee_final
+            if tot_d > 0:
+                hip_pct = round(100.0 * float(d_hip_final) / float(tot_d), 1)
+                knee_pct = round(100.0 - hip_pct, 1)
+                return lever.model_copy(
+                    update={
+                        "load_point": lp,
+                        "hip_joint": hip_pt,
+                        "knee_joint": knee_pt,
+                        "primary_joint": hip_pt,
+                        "secondary_joint": knee_pt,
+                        "moment_arm_split": [
+                            MomentArmSplitItem(label="Isquios-Glúteo/Cadera", pct=hip_pct),
+                            MomentArmSplitItem(label="Rodilla/Flexión", pct=knee_pct),
+                        ],
+                    }
+                )
+
+    return lever.model_copy(
+        update={
+            "load_point": lp,
+            "hip_joint": hip_pt,
+            "knee_joint": knee_pt,
+            "primary_joint": hip_pt,
+            "secondary_joint": knee_pt,
+        }
+    )
+
+
 def _ffprobe_video_meta(video_path: str) -> Optional[Dict[str, Any]]:
     """Fast single-call ffprobe metadata reader returning width, height, fps, duration, rotation."""
     import subprocess, json, shutil
@@ -5017,8 +5120,26 @@ def process_kinematics(
             },
         ]
 
-        _rad_s_b64 = render_moment_arm_overlay(frames_rgb[f_stretch], _hybrid_tech_audit.stretch_lever)
-        _rad_p_b64 = render_moment_arm_overlay(frames_rgb[f_peak], _hybrid_tech_audit.peak_lever)
+        _box_s = athlete_boxes[f_stretch] if (athlete_boxes and f_stretch < len(athlete_boxes) and isinstance(athlete_boxes[f_stretch], dict)) else None
+        _box_p = athlete_boxes[f_peak] if (athlete_boxes and f_peak < len(athlete_boxes) and isinstance(athlete_boxes[f_peak], dict)) else None
+        _guarded_stretch_lever = apply_hybrid_rdl_lever_guard(
+            _hybrid_tech_audit.stretch_lever,
+            f_stretch,
+            primary_joints,
+            is_standing_hip_hinge,
+            ex_combined,
+            athlete_box=_box_s,
+        )
+        _guarded_peak_lever = apply_hybrid_rdl_lever_guard(
+            _hybrid_tech_audit.peak_lever,
+            f_peak,
+            primary_joints,
+            is_standing_hip_hinge,
+            ex_combined,
+            athlete_box=_box_p,
+        )
+        _rad_s_b64 = render_moment_arm_overlay(frames_rgb[f_stretch], _guarded_stretch_lever)
+        _rad_p_b64 = render_moment_arm_overlay(frames_rgb[f_peak], _guarded_peak_lever)
 
         def _lever_split_dict(lv) -> Dict[str, Any]:
             if lv.tension_minimal:
@@ -5044,8 +5165,8 @@ def process_kinematics(
             "peak_timestamp_sec": _ts_p_v,
             "stretch_snapshot_b64": _rad_s_b64 or snapshot_stretch_b64,
             "peak_snapshot_b64": _rad_p_b64 or snapshot_peak_b64,
-            "stretch_lever_pct": _lever_split_dict(_hybrid_tech_audit.stretch_lever),
-            "peak_lever_pct": _lever_split_dict(_hybrid_tech_audit.peak_lever),
+            "stretch_lever_pct": _lever_split_dict(_guarded_stretch_lever),
+            "peak_lever_pct": _lever_split_dict(_guarded_peak_lever),
             "vector_rendered": True,
         }
     else:

@@ -424,8 +424,11 @@ REGLAS OBLIGATORIAS:
 3. ANTI-DUPLICACIÓN EN SINERGISTAS:
    - PROHIBIDO repetir primary_muscle (ni variantes con la misma raíz) dentro de synergists.
 4. COORDENADAS [0..1000] (formato estricto {x, y}, donde x=0 izquierda..1000 derecha, y=0 arriba..1000 abajo):
-   - Para stretch_lever y peak_lever devuelve load_point (barra/agarre/carga) en coordenadas [0..1000].
-   - En tren inferior / bisagra (romanian_deadlift, deadlift, squat, hip_thrust, leg_press): rellena SIEMPRE hip_joint (cadera, siempre más arriba con menor y) y knee_joint (rodilla, siempre más abajo con mayor y), además de primary_joint=hip_joint y secondary_joint=knee_joint.
+   - load_point: Centro de las manos / eje de la barra o agarre (NO el borde exterior del disco).
+   - En tren inferior / bisagra (romanian_deadlift, deadlift, squat, hip_thrust, leg_press): rellena SIEMPRE:
+     * hip_joint: Centro de la articulación de la cadera / trocánter mayor, situado en el vértice POSTERIOR donde el torso horizontal gira hacia el muslo/glúteo — NUNCA en el brazo, codo ni abdomen (siempre más arriba con menor y que knee_joint).
+     * knee_joint: Centro de la articulación de la rodilla, entre el muslo y la espinilla (siempre más abajo con mayor y que hip_joint).
+     * primary_joint=hip_joint y secondary_joint=knee_joint.
    - En tren superior: rellena primary_joint y secondary_joint.
 5. CUES BREVES:
    - Devuelve máximo 2-3 cues concretos basados únicamente en lo observable en las 2 imágenes."""

@@ -93,7 +93,8 @@ import {
 import { sendVideoTelemetry, TelemetryAnalysisResponse, VideoTelemetryPayload } from '../utils/api';
 import { ErrorBoundary } from './ErrorBoundary';
 
-export const MAX_ANALYSIS_CLIP_SECONDS = 40.0;
+export const MAX_ANALYSIS_CLIP_SECONDS = 60.0;
+export const MAX_TRIM_SECONDS = MAX_ANALYSIS_CLIP_SECONDS;
 
 /**
  * 7-stimulating-reps window model for effective hypertrophy volume.
@@ -1337,6 +1338,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     const qJob = videoQueue?.job;
     if (!qJob) return;
 
+    if (qJob.sourceFile && !uploadedFileRef.current) {
+      uploadedFileRef.current = qJob.sourceFile;
+    }
     if (qJob.videoObjectUrl && uploadedVideoUrl !== qJob.videoObjectUrl) {
       setUploadedVideoUrl(qJob.videoObjectUrl);
       setUploadedFileName(qJob.fileName);
@@ -1639,6 +1643,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     setShowConfigBottomSheet(false);
     setShowTrimmer(false);
     setShowExercisePickerInOverlay(false);
+    setFrozenTrimRange(null);
+    frozenTrimRangeRef.current = null;
+    compressedBlobRef.current = null;
     setAnalysisData(null);
     setAccMomentOpen(false);
     setAccCuesOpen(false);
@@ -1794,9 +1801,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     }
   }, [videoQueue]);
 
-  // Launch Analysis on the chosen trimmed range (fast server-side ffmpeg trim, no slow browser re-encode)
-  const handleStartAnalysis = async () => {
-    if (!uploadedFileRef.current) return;
+  // Launch Analysis on the chosen trimmed range (single unified CTA handler)
+  const startAnalysisJob = async () => {
+    if (!uploadedFileRef.current) {
+      console.warn('[MIA Queue] blocked: missing uploadedFileRef');
+      return;
+    }
     try {
       const frozen = createFrozenTrimRange(trimStart, trimEnd);
       setFrozenTrimRange(frozen);
@@ -1945,11 +1955,10 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     }
   };
 
-  // Synchronous Canvas Rendering Loop via requestAnimationFrame
+  // Synchronous Video Scrubber, HUD & Optional Superuser Canvas Rendering Loop via requestAnimationFrame
   useEffect(() => {
-    const canvas = canvasRef.current;
     const video = videoElementRef.current;
-    if (!canvas || !video) return;
+    if (!video) return;
 
     let cancelled = false;
 
@@ -1971,6 +1980,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         safeSeekVideo(trimStart);
       }
 
+      const canvas = canvasRef.current;
       if (analysisData && analysisData.frames.length > 0) {
         const frame = getInterpolatedFrame(analysisData.frames, relTime) || findClosestFrame(analysisData.frames, relTime);
         if (frame) {
@@ -1978,31 +1988,32 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
           setCurrentPrimaryAngle(frame.main_angle);
           setCurrentPhase(frame.phase);
 
-          const resolvedExForCanvas = String(
-            (isManualOverride && selectedExerciseId !== 'auto')
-              ? selectedExerciseId
-              : (analysisData?.detected_exercise_type ||
-                 (analysisData as any)?.exercise_type ||
-                 (selectedExerciseId !== 'auto' ? selectedExerciseId : '') ||
-                 activeExercise?.id ||
-                 'chest_press_machine')
-          ).toLowerCase();
+          if (canvas && isSuperUser && showLeverArms) {
+            const resolvedExForCanvas = String(
+              (isManualOverride && selectedExerciseId !== 'auto')
+                ? selectedExerciseId
+                : (analysisData?.detected_exercise_type ||
+                   (analysisData as any)?.exercise_type ||
+                   (selectedExerciseId !== 'auto' ? selectedExerciseId : '') ||
+                   activeExercise?.id ||
+                   'chest_press_machine')
+            ).toLowerCase();
 
-          // Render canvas overlays
-          renderCanvasOverlay(canvas, video, frame, activeView, {
-            zoom,
-            panOffset,
-            showLeverArms,
-            showCanvasText,
-            previousSession: previousSessionData,
-            exerciseId: resolvedExForCanvas,
-            muscleGroupId: selectedMuscleGroupId,
-            activeTimelineCue,
-            alignmentChecks: analysisData?.alignment_and_discomfort?.checks
-          });
+            // Render canvas overlays (superuser debug only)
+            renderCanvasOverlay(canvas, video, frame, activeView, {
+              zoom,
+              panOffset,
+              showLeverArms,
+              showCanvasText,
+              previousSession: previousSessionData,
+              exerciseId: resolvedExForCanvas,
+              muscleGroupId: selectedMuscleGroupId,
+              activeTimelineCue,
+              alignmentChecks: analysisData?.alignment_and_discomfort?.checks
+            });
+          }
         }
-      } else {
-        // Clear canvas if no frames
+      } else if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
       }
@@ -2016,7 +2027,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       cancelled = true;
       if (animationFrameRef.current) cancelAnimationFrame(animationFrameRef.current);
     };
-  }, [analysisData, activeView, zoom, panOffset, showLeverArms, showCanvasText, previousSessionData, selectedMuscleGroupId, selectedExerciseId, activeExercise, trimStart, trimEnd, activeTimelineCue]);
+  }, [isOpen, uploadedVideoUrl, analysisData, activeView, zoom, panOffset, isSuperUser, showLeverArms, showCanvasText, previousSessionData, selectedMuscleGroupId, selectedExerciseId, activeExercise, trimStart, trimEnd, activeTimelineCue]);
 
   /**
    * Surgical 1:1 Canvas Projection and Clean Visual Layer Separation
@@ -3559,7 +3570,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         </button>
                       )}
                       <span className="text-slate-400 font-mono">
-                        {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 40s)
+                        {trimStart.toFixed(1)}s – {trimEnd.toFixed(1)}s (Máx 60s)
                       </span>
                     </div>
                   </div>
@@ -3664,7 +3675,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   </p>
                   <button
                     type="button"
-                    onClick={handleStartAnalysis}
+                    onClick={startAnalysisJob}
                     className="w-full py-2.5 px-5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/30 transition active:scale-[0.99]"
                   >
                     <Sparkles className="w-4 h-4 text-cyan-200" />
@@ -3776,7 +3787,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   {hasSuggestedActiveWindow && pipelineState === 'ready' && (
                     <button
                       type="button"
-                      onClick={handleStartAnalysis}
+                      onClick={startAnalysisJob}
                       className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition-colors"
                     >
                       <RefreshCw className="w-3 h-3" />
@@ -3801,7 +3812,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
                         : 'bg-rose-500/10 text-rose-300 border-rose-500/30'
                     }`}>
-                      Ventana: {(trimEnd - trimStart).toFixed(1)}s (Máx 40s)
+                      Ventana: {(trimEnd - trimStart).toFixed(1)}s (Máx 60s)
                     </span>
                     <button
                       type="button"
@@ -3861,12 +3872,15 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       </span>
                       <button
                         type="button"
-                        onClick={handleStartAnalysis}
+                        onClick={() => {
+                          setShowTrimmer(false);
+                          startAnalysisJob();
+                        }}
                         disabled={pipelineState === 'compressing' || pipelineState === 'analyzing'}
                         className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-md shadow-cyan-600/30 transition"
                       >
                         <RefreshCw className={`w-3.5 h-3.5 ${pipelineState === 'analyzing' ? 'animate-spin' : ''}`} />
-                        <span>{analysisData ? 'Re-analizar tramo' : 'Iniciar Análisis Biomecánico'}</span>
+                        <span>{analysisData ? 'Re-analizar tramo' : 'Analizar serie'}</span>
                       </button>
                     </div>
                   </div>
@@ -4045,18 +4059,20 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleStartAnalysis();
-                    setShowExerciseConfigEdit(false);
-                  }}
-                  disabled={pipelineState === 'compressing' || pipelineState === 'analyzing'}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/30 transition active:scale-[0.99]"
-                >
-                  <RefreshCw className={`w-4 h-4 ${pipelineState === 'analyzing' ? 'animate-spin' : ''}`} />
-                  <span>{analysisData ? 'Re-analizar Ejercicio' : 'Iniciar Análisis Biomecánico'}</span>
-                </button>
+                {analysisData && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      startAnalysisJob();
+                      setShowExerciseConfigEdit(false);
+                    }}
+                    disabled={pipelineState === 'compressing' || pipelineState === 'analyzing'}
+                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-indigo-600 hover:from-cyan-500 hover:to-indigo-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/30 transition active:scale-[0.99]"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${pipelineState === 'analyzing' ? 'animate-spin' : ''}`} />
+                    <span>Re-analizar Ejercicio</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -4173,6 +4189,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   );
                 })()}
 
+                {analysisData && (
+                <>
                 {/* CARD 1: Auditoría de Intensidad y Fatiga */}
                 <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -4293,6 +4311,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     </div>
                   )}
                 </div>
+                </>
+                )}
 
               </>
             )}

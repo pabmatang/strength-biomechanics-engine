@@ -613,3 +613,36 @@ def test_vlm_swaps_inverted_hip_knee_anchors_and_preserves_knee_angle():
     # d_hip = |460 - 610| = 150, d_knee = |460 - 465| = 5 -> hip_pct >> knee_pct
     assert audit.stretch_lever.moment_arm_split[0].pct > 90.0
     assert 105 <= audit.stretch_alignment.knee_angle <= 180
+
+
+def test_hybrid_rdl_lever_guard_fixes_elbow_hip_drift_and_uses_vitpose_wrist():
+    lever = FrameLeverAnchorsSchema(
+        load_point=AnchorPointSchema(x=540, y=580),   # drifted onto plate edge
+        hip_joint=AnchorPointSchema(x=460, y=500),    # drifted onto elbow/chest near bar
+        knee_joint=AnchorPointSchema(x=490, y=740),   # farther than drifted hip -> inverted 42/58
+        tension_minimal=False,
+        moment_arm_split=[
+            MomentArmSplitItem(label="Isquios-Glúteo/Cadera", pct=42.0),
+            MomentArmSplitItem(label="Rodilla/Flexión", pct=58.0),
+        ],
+    )
+    primary_joints = {
+        "wrist": {"x": [0.45], "y": [0.60], "score": [0.92]},
+        "hip": {"x": [0.64], "y": [0.52], "score": [0.88]},
+        "ankle": {"x": [0.50], "y": [0.94], "score": [0.90]},
+    }
+    guarded = main.apply_hybrid_rdl_lever_guard(
+        lever=lever,
+        f_idx=0,
+        primary_joints=primary_joints,
+        is_standing_hip_hinge=True,
+        ex_combined="romanian_deadlift",
+    )
+    # ViTPose wrist prioritized for load_point.x (450)
+    assert guarded.load_point.x == 450
+    # Hip anchor restored to posterior pelvis (640), d_hip = 190 > d_knee = 40
+    assert guarded.hip_joint.x == 640
+    d_hip = abs(guarded.load_point.x - guarded.hip_joint.x)
+    d_knee = abs(guarded.load_point.x - guarded.knee_joint.x)
+    assert d_hip > d_knee
+    assert guarded.moment_arm_split[0].pct >= 65.0

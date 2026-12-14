@@ -31,6 +31,7 @@ export interface BackgroundVideoAnalysisJob {
   targetMuscle: string;
   loadType: string;
   fileName: string;
+  sourceFile?: File;
   videoObjectUrl: string;
   trimmedBlobUrl: string | null;
   trimRange: FrozenTrimRange | null;
@@ -82,7 +83,7 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
     lastParamsRef.current = params;
 
     const boundedStart = Math.max(0, params.trimRange.start);
-    const boundedEnd = Math.max(boundedStart + 0.1, Math.min(params.trimRange.end, boundedStart + 40.0));
+    const boundedEnd = Math.max(boundedStart + 0.1, Math.min(params.trimRange.end, boundedStart + 60.0));
     const boundedTrim: FrozenTrimRange = {
       start: boundedStart,
       end: boundedEnd,
@@ -101,6 +102,7 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
       targetMuscle: params.targetMuscle,
       loadType: params.loadType,
       fileName: params.sourceFile.name,
+      sourceFile: params.sourceFile,
       videoObjectUrl: params.videoObjectUrl,
       trimmedBlobUrl: null,
       trimRange: boundedTrim,
