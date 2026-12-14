@@ -404,8 +404,8 @@ export interface BiomechanicsAnalysisResponse {
     peak_timestamp_sec: number;
     stretch_snapshot_b64?: string | null;
     peak_snapshot_b64?: string | null;
-    stretch_lever_pct?: { primary_pct: number; secondary_pct: number };
-    peak_lever_pct?: { primary_pct: number; secondary_pct: number };
+    stretch_lever_pct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
+    peak_lever_pct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
   } | null;
   timings?: PipelineTimings;
   timeline_cues?: TimelineCue[];

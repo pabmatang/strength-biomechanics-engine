@@ -483,6 +483,8 @@ interface SnapshotViewerProps {
   peakB64?: string | null;
   jointsStretch?: Record<string, [number, number]>;
   jointsPeak?: Record<string, [number, number]>;
+  stretchLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
+  peakLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
   loadType?: string;
   isUpperBody: boolean;
   exerciseType?: string;
@@ -552,13 +554,14 @@ const SingleSnapshotCanvas: React.FC<{
   badge: string;
   b64: string;
   joints?: Record<string, [number, number]>;
+  backendLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
   loadType?: string;
   isUpperBody: boolean;
   exerciseType?: string;
   isCalibrating: boolean;
   pulleyOrigin: { x: number; y: number } | null;
   onSetPulleyOrigin: (pt: { x: number; y: number }) => void;
-}> = ({ title, badge, b64, joints, loadType, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
+}> = ({ title, badge, b64, joints, backendLeverPct, loadType, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [leverInfo, setLeverInfo] = useState<LeverInfo | null>(null);
@@ -768,7 +771,13 @@ const SingleSnapshotCanvas: React.FC<{
 
         const { joint1, joint2, primary } = getLeverJointLabels(exerciseType, isUpperBody);
         let ratioText = `${joint1}: 65% · ${joint2}: 35%`;
-        if (tot > 2) {
+        if (backendLeverPct) {
+          if (backendLeverPct.tension_minimal) {
+            ratioText = backendLeverPct.label || 'Tensión mínima (carga alineada sobre el eje)';
+          } else {
+            ratioText = `${joint1}: ${Math.round(backendLeverPct.primary_pct)}% · ${joint2}: ${Math.round(backendLeverPct.secondary_pct)}%`;
+          }
+        } else if (tot > 2) {
           const eps = Math.max(8, canvas.width * 0.04);
           const pctHp = Math.round(((dHp + eps) / (tot + 2 * eps)) * 100);
           const pctKn = 100 - pctHp;
@@ -787,7 +796,7 @@ const SingleSnapshotCanvas: React.FC<{
         });
       }
     };
-  }, [b64, joints, isUpperBody, pulleyOrigin, isCalibrating, exerciseType]);
+  }, [b64, joints, backendLeverPct, isUpperBody, pulleyOrigin, isCalibrating, exerciseType]);
 
   const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!isCalibrating) return;
@@ -851,6 +860,8 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
   peakB64,
   jointsStretch,
   jointsPeak,
+  stretchLeverPct,
+  peakLeverPct,
   loadType,
   isUpperBody,
   exerciseType,
@@ -877,6 +888,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
               badge="Máxima Elongación"
               b64={stretchB64}
               joints={jointsStretch}
+              backendLeverPct={stretchLeverPct}
               loadType={loadType}
               isUpperBody={isUpperBody}
               exerciseType={exerciseType}
@@ -891,6 +903,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
               badge="Máximo Acortamiento"
               b64={peakB64}
               joints={jointsPeak}
+              backendLeverPct={peakLeverPct}
               loadType={loadType}
               isUpperBody={isUpperBody}
               exerciseType={exerciseType}
@@ -906,6 +919,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
           badge="Máxima Elongación"
           b64={stretchB64}
           joints={jointsStretch}
+          backendLeverPct={stretchLeverPct}
           loadType={loadType}
           isUpperBody={isUpperBody}
           exerciseType={exerciseType}
@@ -919,6 +933,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
           badge="Máximo Acortamiento"
           b64={peakB64}
           joints={jointsPeak}
+          backendLeverPct={peakLeverPct}
           loadType={loadType}
           isUpperBody={isUpperBody}
           exerciseType={exerciseType}
@@ -1244,6 +1259,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       setShowConfigBottomSheet(false);
       setBackendDiagnosis(null);
       setAnalysisData(null);
+      setAccMomentOpen(false);
+      setAccCuesOpen(false);
       setActiveTimelineCue(null);
       setCurrentFrame(null);
       setRepCount(0);
@@ -1508,6 +1525,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     setShowTrimmer(false);
     setShowExercisePickerInOverlay(false);
     setAnalysisData(null);
+    setAccMomentOpen(false);
+    setAccCuesOpen(false);
     setActiveTimelineCue(null);
     setCurrentFrame(null);
     const hasDef = Boolean(defaultExerciseId && defaultExerciseId !== 'auto');
@@ -2769,6 +2788,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   // Single source of truth for primary muscle across header, exercise card & stimulus block
   const unifiedPrimaryMuscle = useMemo(() => {
     const stim = analysisData?.stimulus_and_specificity;
+    const isDynamicRdl = /rdl|romanian|deadlift|peso_muerto|rumano/i.test(
+      catalogMachine?.canonicalExerciseType || selectedExerciseId || activeExercise.exerciseType || ''
+    );
+    if (isDynamicRdl && stim?.limiting_factor?.muscle_name) {
+      return stim.limiting_factor.muscle_name;
+    }
     return (
       catalogMachine?.muscleGroupLabel ||
       activeMuscleGroup?.name ||
@@ -2777,7 +2802,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
       formatMuscleTarget(activeExercise.targetMuscle) ||
       'Objetivo'
     );
-  }, [catalogMachine, activeMuscleGroup, analysisData, activeExercise]);
+  }, [catalogMachine, activeMuscleGroup, analysisData, activeExercise, selectedExerciseId]);
 
   // 1-line compact executive summary bar above the 2 tabs (hidden when insufficient)
   const executiveSummaryBar = useMemo(() => {
@@ -4120,8 +4145,11 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
               const radData = analysisData?.radiography;
               const radStretchPct = radData?.stretch_lever_pct?.primary_pct;
               const radPeakPct = radData?.peak_lever_pct?.primary_pct;
-              const hasRadSplit = typeof radStretchPct === 'number' && typeof radPeakPct === 'number' && Math.abs(radStretchPct - radPeakPct) >= 5;
-              const momentSummary = hasRadSplit
+              const isPeakMinimal = Boolean(radData?.peak_lever_pct?.tension_minimal);
+              const hasRadSplit = typeof radStretchPct === 'number' && typeof radPeakPct === 'number' && (isPeakMinimal || Math.abs(radStretchPct - radPeakPct) >= 5);
+              const momentSummary = isPeakMinimal && typeof radStretchPct === 'number'
+                ? `${Math.round(radStretchPct)}% → Tensión mín.`
+                : hasRadSplit
                 ? `${Math.round(radStretchPct!)}% → ${Math.round(radPeakPct!)}%`
                 : isHorizontalGuided
                 ? 'Perfil de Palanca / Máquina'
@@ -4318,6 +4346,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         peakB64={analysisData?.snapshot_peak_b64}
                         jointsStretch={analysisData?.joints_stretch}
                         jointsPeak={analysisData?.joints_peak}
+                        stretchLeverPct={analysisData?.radiography?.stretch_lever_pct}
+                        peakLeverPct={analysisData?.radiography?.peak_lever_pct}
                         loadType={activeExercise.loadType}
                         isUpperBody={isUpperBody}
                         exerciseType={exStr}

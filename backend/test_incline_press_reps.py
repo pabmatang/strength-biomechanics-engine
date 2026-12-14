@@ -2880,6 +2880,172 @@ def test_rdl_standing_start_8_cycles_173_to_68_fatigue_and_lever_split():
     assert best_cues[0]["rep_index"] == expected_best_rep
 
 
+def test_rdl_straight_legs_plate_occluding_knee_41deg_7_reps_video1():
+    """
+    Bloque 4 (video_1):
+    - 7 RDL cycles with concentric slowing from 1.2s to 2.4s
+    - Straight legs (~165 deg) with plate occlusion glitch dropping knee to ~41 deg at bottom
+    - Must return total_reps == 7, velocity_loss_pct >= 35%, knee_angle_bottom >= 155° (discarding 41°)
+    - Identical stretch_frame / peak_frame in alignment_frames and radiography
+    - primary_muscle == 'Isquiosurales (Femoral)' with Trapecio & Erectores Espinales and no primary duplication
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    conc_durs_s = [1.2, 1.2, 1.4, 1.6, 1.8, 2.1, 2.4]
+    ecc_frames = 18
+    hinge_prog = [0.0] * 10
+    for c_s in conc_durs_s:
+        c_frames = int(round(c_s * fps))
+        for k in range(ecc_frames):
+            hinge_prog.append(k / max(1, ecc_frames - 1))
+        for k in range(c_frames):
+            hinge_prog.append(1.0 - (k / max(1, c_frames - 1)))
+    hinge_prog.extend([0.0] * 10)
+
+    n_frames = len(hinge_prog)
+    timestamps = [f * dt for f in range(n_frames)]
+    kps = []
+    boxes = []
+    for f in range(n_frames):
+        p = hinge_prog[f]
+        rad = math.radians(105.0 * p)
+        ak_x, ak_y = 0.48, 0.94
+        # Real knee ~165 deg
+        kn_x = 0.46 + 0.015 * p
+        kn_y = 0.74
+        hp_x = 0.46 + 0.14 * p
+        hp_y = 0.54 + 0.02 * p
+        sh_x = hp_x - 0.24 * math.sin(rad)
+        sh_y = hp_y - 0.24 * math.cos(rad)
+        wr_x = 0.46
+        wr_y = sh_y + 0.26
+        # Inject 41 deg knee occlusion glitch right at bottom (p > 0.88)
+        is_occ = p > 0.88
+        kn_x_obs = 0.62 if is_occ else kn_x
+        kn_sc = 0.40 if is_occ else 0.92
+        kps.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.94},
+            "left_elbow": {"x": wr_x, "y": sh_y + 0.13, "score": 0.90},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.90},
+            "left_hip": {"x": hp_x, "y": hp_y, "score": 0.88},
+            "left_knee": {"x": kn_x_obs, "y": kn_y, "score": kn_sc},
+            "left_ankle": {"x": ak_x, "y": ak_y, "score": 0.92},
+            "left_ear": {"x": sh_x - 0.03, "y": sh_y - 0.06, "score": 0.88},
+            "right_shoulder": {"x": sh_x + 0.01, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": wr_x + 0.01, "y": sh_y + 0.13, "score": 0.25},
+            "right_wrist": {"x": wr_x + 0.01, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": hp_x + 0.01, "y": hp_y, "score": 0.25},
+            "right_knee": {"x": kn_x_obs + 0.01, "y": kn_y, "score": 0.25},
+            "right_ankle": {"x": ak_x + 0.01, "y": ak_y, "score": 0.25},
+            "right_ear": {"x": sh_x - 0.02, "y": sh_y - 0.06, "score": 0.25},
+            "nose": {"x": sh_x - 0.02, "y": sh_y - 0.05, "score": 0.85},
+        })
+        boxes.append({"x1": 0.20, "y1": 0.20, "x2": 0.72, "y2": 0.95, "conf": 0.90})
+
+    res = process_kinematics(
+        raw_keypoints=kps,
+        timestamps=timestamps,
+        exercise_type="romanian_deadlift",
+        exercise_name="Peso Muerto Rumano",
+        target_muscle="Isquiosurales",
+        load_type="free_weight",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] == 7, f"Expected 7 RDL reps, got {res['total_reps']}"
+    assert res["intensity_metrics"]["velocity_loss_pct"] >= 35
+    af = res["alignment_frames"]
+    rad = res["radiography"]
+    assert af[0]["timestamp_sec"] == rad["stretch_timestamp_sec"]
+    assert af[1]["timestamp_sec"] == rad["peak_timestamp_sec"]
+    assert af[0]["metrics"]["knee_deg"] >= 155, f"Knee occlusion leaked: {af[0]['metrics']}"
+    stim = res["stimulus_and_specificity"]
+    assert stim["limiting_factor"]["muscle_name"] == "Isquiosurales (Femoral)"
+    syn_names = [s["muscle_name"] for s in stim["synergists"]]
+    assert "Trapecio" in syn_names and "Erectores Espinales" in syn_names
+    assert not any("isquio" in n.lower() for n in syn_names)
+
+
+def test_rdl_low_angle_plate_occluding_hip_8_reps_140deg_knee_video2():
+    """
+    Bloque 4 (video_2):
+    - Hip occluded at bottom while shoulder_y clearly lowers across 8 cycles, real knee ~140 deg
+    - Zero angles > 180° (never 204°), stretch_frame at true argmax(shoulder_y)
+    - primary_muscle == 'Glúteo Mayor', Brazo de Momento shows minimal tension at lockout
+    """
+    fps = 15.0
+    dt = 1.0 / fps
+    hinge_prog = [0.0] * 8
+    for _ in range(8):
+        for k in range(16):
+            hinge_prog.append(k / 15.0)
+        for k in range(16):
+            hinge_prog.append(1.0 - (k / 15.0))
+    hinge_prog.extend([0.0] * 8)
+
+    n_frames = len(hinge_prog)
+    timestamps = [f * dt for f in range(n_frames)]
+    kps = []
+    boxes = []
+    for f in range(n_frames):
+        p = hinge_prog[f]
+        rad = math.radians(95.0 * p)
+        ak_x, ak_y = 0.48, 0.94
+        # Knee ~140 deg at bottom
+        kn_x = 0.46 - 0.04 * p
+        kn_y = 0.74
+        hp_x = 0.46 + 0.14 * p
+        hp_y = 0.56 + 0.03 * p
+        sh_x = hp_x - 0.24 * math.sin(rad)
+        sh_y = hp_y - 0.24 * math.cos(rad)
+        wr_x = 0.46
+        wr_y = sh_y + 0.25
+        # Occlude hip at bottom
+        is_occ = p > 0.80
+        hp_x_obs = hp_x - 0.18 if is_occ else hp_x
+        hp_sc = 0.25 if is_occ else 0.90
+        kps.append({
+            "left_shoulder": {"x": sh_x, "y": sh_y, "score": 0.94},
+            "left_elbow": {"x": wr_x, "y": sh_y + 0.12, "score": 0.90},
+            "left_wrist": {"x": wr_x, "y": wr_y, "score": 0.90},
+            "left_hip": {"x": hp_x_obs, "y": hp_y, "score": hp_sc},
+            "left_knee": {"x": kn_x, "y": kn_y, "score": 0.90},
+            "left_ankle": {"x": ak_x, "y": ak_y, "score": 0.92},
+            "left_ear": {"x": sh_x - 0.03, "y": sh_y - 0.06, "score": 0.88},
+            "right_shoulder": {"x": sh_x + 0.01, "y": sh_y, "score": 0.25},
+            "right_elbow": {"x": wr_x + 0.01, "y": sh_y + 0.12, "score": 0.25},
+            "right_wrist": {"x": wr_x + 0.01, "y": wr_y, "score": 0.25},
+            "right_hip": {"x": hp_x_obs + 0.01, "y": hp_y, "score": 0.25},
+            "right_knee": {"x": kn_x + 0.01, "y": kn_y, "score": 0.25},
+            "right_ankle": {"x": ak_x + 0.01, "y": ak_y, "score": 0.25},
+            "right_ear": {"x": sh_x - 0.02, "y": sh_y - 0.06, "score": 0.25},
+            "nose": {"x": sh_x - 0.02, "y": sh_y - 0.05, "score": 0.85},
+        })
+        boxes.append({"x1": 0.20, "y1": 0.20, "x2": 0.72, "y2": 0.95, "conf": 0.90})
+
+    res = process_kinematics(
+        raw_keypoints=kps,
+        timestamps=timestamps,
+        exercise_type="romanian_deadlift",
+        exercise_name="Peso Muerto Rumano",
+        target_muscle="Isquiosurales",
+        load_type="free_weight",
+        athlete_boxes=boxes,
+        img_w=720,
+        img_h=1280,
+        run_vlm=False,
+    )
+    assert res["total_reps"] == 8, f"Expected 8 RDL reps, got {res['total_reps']}"
+    for fo in res["frames"]:
+        assert 0.0 <= fo["angles"]["hip"] <= 180.0
+        assert 0.0 <= fo["angles"]["knee"] <= 180.0
+    rad = res["radiography"]
+    assert rad["peak_lever_pct"].get("tension_minimal") is True
+    assert res["stimulus_and_specificity"]["limiting_factor"]["muscle_name"] == "Glúteo Mayor"
+
+
 if __name__ == "__main__":
     test_incline_press_2_reps_in_13s()
     test_incline_press_4_reps_elbow_angle_55_to_150()

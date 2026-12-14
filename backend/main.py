@@ -1117,7 +1117,7 @@ def generate_deterministic_clinical_audit(
         ]
         t_profile = "Pico en Estiramiento"
         tips = [
-            "Reduce ligeramente la flexión de rodilla para desplazar más tensión a isquios y glúteo.",
+            "Controla la bajada hasta sentir estiramiento en la cadena posterior sin redondear la lumbar.",
             "Mantén la carga (barra o mancuernas) pegada a las piernas para minimizar la fatiga lumbar."
         ]
     elif "squat" in ex_lower or "leg_press" in ex_lower or "hack" in ex_lower or "bulgarian" in ex_lower:
@@ -3103,6 +3103,28 @@ def process_kinematics(
         (vlm_result and vlm_result.get("hide_neck_line"))
     )
 
+    # Occlusion-immune knee & hip repair for standing hip hinge (RDL / Deadlift / Back Extension)
+    if is_standing_hip_hinge and n_frames >= 5:
+        _leg_lens = np.hypot(
+            np.asarray(primary_joints["hip"]["x"], dtype=np.float64) - np.asarray(primary_joints["ankle"]["x"], dtype=np.float64),
+            np.asarray(primary_joints["hip"]["y"], dtype=np.float64) - np.asarray(primary_joints["ankle"]["y"], dtype=np.float64),
+        )
+        _med_leg_len = max(0.15, float(np.median(_leg_lens)))
+        _jump_thresh = 0.12 * _med_leg_len
+        for _j_occ in ("hip", "knee"):
+            _jx = np.asarray(primary_joints[_j_occ]["x"], dtype=np.float64).copy()
+            _jy = np.asarray(primary_joints[_j_occ]["y"], dtype=np.float64).copy()
+            _jsc = np.asarray(primary_joints[_j_occ]["score"], dtype=np.float64)
+            _med_x = scipy.signal.medfilt(_jx, kernel_size=5) if n_frames >= 5 else _jx
+            _med_y = scipy.signal.medfilt(_jy, kernel_size=5) if n_frames >= 5 else _jy
+            _jump = np.hypot(_jx - _med_x, _jy - _med_y)
+            _valid_j = (_jsc >= 0.65) & (_jump <= _jump_thresh)
+            _v_idx = np.where(_valid_j)[0]
+            if len(_v_idx) >= 2:
+                _all_idx = np.arange(n_frames)
+                primary_joints[_j_occ]["x"] = np.interp(_all_idx, _v_idx, _jx[_v_idx])
+                primary_joints[_j_occ]["y"] = np.interp(_all_idx, _v_idx, _jy[_v_idx])
+
     # 4. Planar Joint Kinematics Calculated on Smoothed 2D Coordinates
     hp_2d = np.zeros(n_frames, dtype=np.float64)
     kn_2d = np.zeros(n_frames, dtype=np.float64)
@@ -3152,12 +3174,22 @@ def process_kinematics(
             raw_neck = 0.0
         neck_2d[f] = raw_neck
 
-    clean_el = apply_zero_phase_butterworth_continuous(apply_median_filter_1d(el_2d, size=3), fs=15.0, cutoff=1.8)
-    clean_hp = apply_zero_phase_butterworth_continuous(apply_median_filter_1d(hp_2d, size=3), fs=15.0, cutoff=1.8)
-    clean_kn = apply_zero_phase_butterworth_continuous(apply_median_filter_1d(kn_2d, size=3), fs=15.0, cutoff=1.8)
-    clean_hu = apply_zero_phase_butterworth_continuous(hu_2d, fs=15.0, cutoff=1.8)
-    clean_torso = apply_zero_phase_butterworth_continuous(torso_2d, fs=15.0, cutoff=1.8)
-    clean_neck = apply_zero_phase_butterworth_continuous(neck_2d, fs=15.0, cutoff=1.8)
+    if is_standing_hip_hinge:
+        _kn_ok_mask = kn_2d >= 105.0
+        _kn_ok_idx = np.where(_kn_ok_mask)[0]
+        if len(_kn_ok_idx) >= 2:
+            kn_2d = np.interp(np.arange(n_frames), _kn_ok_idx, kn_2d[_kn_ok_idx])
+        else:
+            kn_2d = np.clip(kn_2d, 115.0, 178.0)
+
+    clean_el = np.clip(apply_zero_phase_butterworth_continuous(apply_median_filter_1d(el_2d, size=3), fs=15.0, cutoff=1.8), 0.0, 180.0)
+    clean_hp = np.clip(apply_zero_phase_butterworth_continuous(apply_median_filter_1d(hp_2d, size=3), fs=15.0, cutoff=1.8), 0.0, 180.0)
+    clean_kn = np.clip(apply_zero_phase_butterworth_continuous(apply_median_filter_1d(kn_2d, size=3), fs=15.0, cutoff=1.8), 0.0, 180.0)
+    if is_standing_hip_hinge:
+        clean_kn = np.clip(clean_kn, 115.0, 178.0)
+    clean_hu = np.clip(apply_zero_phase_butterworth_continuous(hu_2d, fs=15.0, cutoff=1.8), 0.0, 180.0)
+    clean_torso = np.clip(apply_zero_phase_butterworth_continuous(torso_2d, fs=15.0, cutoff=1.8), 0.0, 180.0)
+    clean_neck = np.clip(apply_zero_phase_butterworth_continuous(neck_2d, fs=15.0, cutoff=1.8), 0.0, 180.0)
 
     # Assign primary and secondary signals according to the 3 Universal Patterns:
     if is_pattern_a:
@@ -3395,46 +3427,25 @@ def process_kinematics(
     }
     if (valid_end_idx - valid_start_idx + 1) >= 7:
         if is_standing_hip_hinge:
-            _hp_hinge = scipy.signal.medfilt(clean_hp, kernel_size=5) if len(clean_hp) >= 5 else clean_hp
-            _hp_hinge_range = float(np.ptp(_hp_hinge[valid_start_idx : valid_end_idx + 1]))
-            if _hp_hinge_range >= 18.0:
-                pca_smooth = smooth_1d_savgol(_hp_hinge, eff_fps, valid_start_idx, valid_end_idx, person_present_mask=person_present)
-                rep_debug_stats["signal_source"] = "hip_angle_hinge"
-                pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
-                    pca_smooth=pca_smooth,
-                    timestamps=timestamps,
-                    valid_start=valid_start_idx,
-                    valid_end=valid_end_idx,
-                    effective_fps=eff_fps,
-                    min_amp_floor=10.0,
-                    person_present_mask=person_present,
-                    debug_out=rep_debug_stats,
-                )
-            if len(pca_rep_windows) < 2:
-                # Fallback to -shoulder_y / -wrist_y when plates occlude hip
-                _sy_h = np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
-                _wy_h = np.asarray(primary_joints["wrist"]["y"], dtype=np.float64)
-                for _fb_name, _fb_arr in (("hinge_fallback_shoulder_y", -_sy_h), ("hinge_fallback_wrist_y", -_wy_h)):
-                    _fb_sm_h = smooth_1d_savgol(_fb_arr, eff_fps, valid_start_idx, valid_end_idx, person_present_mask=person_present)
-                    _fb_dbg_h: Dict[str, Any] = {}
-                    _fb_w_h, _fb_sc_h = count_reps_sliding_window(
-                        pca_smooth=_fb_sm_h,
-                        timestamps=timestamps,
-                        valid_start=valid_start_idx,
-                        valid_end=valid_end_idx,
-                        effective_fps=eff_fps,
-                        min_amp_floor=0.015,
-                        person_present_mask=person_present,
-                        debug_out=_fb_dbg_h,
-                    )
-                    if len(_fb_w_h) > len(pca_rep_windows):
-                        pca_rep_windows = _fb_w_h
-                        pca_smooth = _fb_sm_h
-                        pca_p95_p5 = _fb_sc_h
-                        rep_debug_stats["signal_source"] = _fb_name
-                        for k_dbg in ("signal_ptp_raw", "raw_peaks_count", "raw_valleys_count", "peak_times_s", "valley_times_s", "rejected_rep_reasons"):
-                            if k_dbg in _fb_dbg_h:
-                                rep_debug_stats[k_dbg] = _fb_dbg_h[k_dbg]
+            # Occlusion-immune primary signal: dominant -shoulder_y normalized by standing subject height
+            _sh_y_arr = np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
+            _ak_y_arr = np.asarray(primary_joints["ankle"]["y"], dtype=np.float64)
+            _top_rel = int(np.argmin(_sh_y_arr[valid_start_idx : valid_end_idx + 1]))
+            _top_idx = valid_start_idx + _top_rel
+            _stand_h = max(0.20, float(_ak_y_arr[_top_idx] - _sh_y_arr[_top_idx]))
+            _sh_norm_sig = -(_sh_y_arr / _stand_h)
+            pca_smooth = smooth_1d_savgol(_sh_norm_sig, eff_fps, valid_start_idx, valid_end_idx, person_present_mask=person_present)
+            rep_debug_stats["signal_source"] = "shoulder_height_hinge"
+            pca_rep_windows, pca_p95_p5 = count_reps_sliding_window(
+                pca_smooth=pca_smooth,
+                timestamps=timestamps,
+                valid_start=valid_start_idx,
+                valid_end=valid_end_idx,
+                effective_fps=eff_fps,
+                min_amp_floor=0.03,
+                person_present_mask=person_present,
+                debug_out=rep_debug_stats,
+            )
         else:
             eff_x, eff_y = select_end_effector(
                 all_smoothed=all_smoothed,
@@ -4461,7 +4472,7 @@ def process_kinematics(
             return int(_present_idxs[int(np.argmin(np.abs(_present_idxs - idx_c)))])
         return idx_c
 
-    def _compute_lever_pct_with_floor(f_idx: int) -> Dict[str, float]:
+    def _compute_lever_pct_with_floor(f_idx: int) -> Dict[str, Any]:
         eps = 0.04
         if is_upper_body:
             lx = float(primary_joints["wrist"]["x"][f_idx])
@@ -4469,9 +4480,24 @@ def process_kinematics(
             d2 = abs(float(primary_joints["elbow"]["x"][f_idx]) - lx)
         elif is_standing_hip_hinge:
             wr_vis = float(primary_joints["wrist"]["score"][f_idx]) if "wrist" in primary_joints else 0.0
-            lx = float(primary_joints["wrist"]["x"][f_idx]) if wr_vis >= 0.45 else float(primary_joints["shoulder"]["x"][f_idx])
+            lx = float(primary_joints["wrist"]["x"][f_idx]) if wr_vis >= 0.55 else float(primary_joints["shoulder"]["x"][f_idx])
             d1 = abs(float(primary_joints["hip"]["x"][f_idx]) - lx)
             d2 = abs(float(primary_joints["knee"]["x"][f_idx]) - lx)
+            torso_len_f = max(0.15, float(math.hypot(
+                float(primary_joints["shoulder"]["x"][f_idx]) - float(primary_joints["hip"]["x"][f_idx]),
+                float(primary_joints["shoulder"]["y"][f_idx]) - float(primary_joints["hip"]["y"][f_idx]),
+            )))
+            if d1 < 0.08 * torso_len_f:
+                return {
+                    "primary_pct": 0.0,
+                    "secondary_pct": 0.0,
+                    "tension_minimal": True,
+                    "label": "Tensión mínima (carga alineada sobre el eje)",
+                }
+            eps_hinge = 0.015
+            p1 = round(((d1 + eps_hinge) / (d1 + d2 + 2.0 * eps_hinge)) * 100.0, 1)
+            p2 = round(100.0 - p1, 1)
+            return {"primary_pct": p1, "secondary_pct": p2, "tension_minimal": False}
         else:
             lx = float(primary_joints["ankle"]["x"][f_idx])
             d1 = abs(float(primary_joints["hip"]["x"][f_idx]) - lx)
@@ -4482,6 +4508,7 @@ def process_kinematics(
 
     # Single source of truth for (f_stretch, f_peak) shared by Alineación & Estímulo (Radiografía)
     f_stretch, f_peak = 0, max(0, n_frames - 1)
+    _sh_y_vec = np.asarray(primary_joints["shoulder"]["y"], dtype=np.float64)
     if not is_insufficient and total_reps >= 1:
         med_idx = len(repetitions_summary) // 2
         rep_candidates = [repetitions_summary[med_idx]] + [r for idx_r, r in enumerate(repetitions_summary) if idx_r != med_idx]
@@ -4490,17 +4517,12 @@ def process_kinematics(
             sf_t = max(0, int(cand_rep.get("start_frame", 0)))
             ef_t = min(n_frames - 1, int(cand_rep.get("end_frame", n_frames - 1)))
             if is_standing_hip_hinge:
-                cand_s = _nearest_present_in_range(sf_t + int(np.argmin(clean_hp[sf_t : ef_t + 1])), sf_t, ef_t)
-                cand_p = _nearest_present_in_range(sf_t + int(np.argmax(clean_hp[sf_t : ef_t + 1])), sf_t, ef_t)
-                if float(clean_hp[cand_p]) < float(clean_hp[cand_s]):
+                # Occlusion-immune: bottom stretch = argmax(shoulder_y), upright lockout = argmin(shoulder_y)
+                cand_s = _nearest_present_in_range(sf_t + int(np.argmax(_sh_y_vec[sf_t : ef_t + 1])), sf_t, ef_t)
+                cand_p = _nearest_present_in_range(sf_t + int(np.argmin(_sh_y_vec[sf_t : ef_t + 1])), sf_t, ef_t)
+                if float(_sh_y_vec[cand_s]) < float(_sh_y_vec[cand_p]):
                     cand_s, cand_p = cand_p, cand_s
-                if float(clean_hp[cand_p]) - float(clean_hp[cand_s]) < 30.0:
-                    post_end = min(n_frames - 1, ef_t + int(round(1.5 * eff_fps_dyn))) if "eff_fps_dyn" in locals() else min(n_frames - 1, ef_t + 22)
-                    if post_end > cand_s:
-                        cand_p2 = _nearest_present_in_range(cand_s + int(np.argmax(clean_hp[cand_s : post_end + 1])), cand_s, post_end)
-                        if float(clean_hp[cand_p2]) > float(clean_hp[cand_p]):
-                            cand_p = cand_p2
-                if float(clean_hp[cand_p]) >= float(clean_hp[cand_s]) + 30.0 and float(clean_hp[cand_p]) > float(clean_hp[cand_s]):
+                if float(_sh_y_vec[cand_s]) > float(_sh_y_vec[cand_p]):
                     selected_pair = (cand_s, cand_p)
                     break
             if is_pattern_a and np.ptp(clean_el[sf_t : ef_t + 1]) >= 25.0:
@@ -4540,7 +4562,7 @@ def process_kinematics(
 
     f_stretch = max(0, min(n_frames - 1, f_stretch))
     f_peak = max(0, min(n_frames - 1, f_peak))
-    if is_standing_hip_hinge and float(clean_hp[f_peak]) < float(clean_hp[f_stretch]):
+    if is_standing_hip_hinge and float(_sh_y_vec[f_stretch]) < float(_sh_y_vec[f_peak]):
         f_stretch, f_peak = f_peak, f_stretch
 
     t_render_start = time.time()
@@ -5591,12 +5613,77 @@ def process_kinematics(
         if isinstance(vlm_result.get("intensity_audit"), dict):
             vlm_result["intensity_audit"]["velocity_loss_pct"] = _unified_vel_loss
         _stim = vlm_result.get("stimulus_and_specificity")
+        if is_standing_hip_hinge and any(k in ex_lower for k in ("rdl", "romanian", "deadlift", "peso_muerto", "rumano")):
+            _knee_bot = int(round(float(clean_kn[f_stretch]))) if f_stretch < len(clean_kn) else 150
+            if _knee_bot >= 155:
+                _rdl_prim = "Isquiosurales (Femoral)"
+                _rdl_reason = f"Mínima flexión de rodilla ({_knee_bot}°): máxima elongación y demanda mecánica en isquiosurales."
+                _rdl_syns = [
+                    {"muscle_id": "glutes", "muscle_name": "Glúteo Mayor", "effective_set_credit": 0.5},
+                    {"muscle_id": "lower_back", "muscle_name": "Erectores Espinales", "effective_set_credit": 0.4},
+                    {"muscle_id": "traps", "muscle_name": "Trapecio", "effective_set_credit": 0.3},
+                    {"muscle_id": "forearms", "muscle_name": "Antebrazos / Agarre", "effective_set_credit": 0.25},
+                ]
+                _rdl_tips = [
+                    "Si buscas más foco en glúteo, flexiona ligeramente más la rodilla (~140°–145°).",
+                    "Mantén la carga (barra o mancuernas) pegada a las piernas para minimizar la fatiga lumbar.",
+                ]
+            elif _knee_bot <= 145:
+                _rdl_prim = "Glúteo Mayor"
+                _rdl_reason = f"Mayor flexión de rodilla ({_knee_bot}°): reduce la tensión pasiva del femoral y desplaza el factor limitante al glúteo mayor."
+                _rdl_syns = [
+                    {"muscle_id": "hamstrings", "muscle_name": "Isquiosurales", "effective_set_credit": 0.5},
+                    {"muscle_id": "lower_back", "muscle_name": "Erectores Espinales", "effective_set_credit": 0.4},
+                    {"muscle_id": "traps", "muscle_name": "Trapecio", "effective_set_credit": 0.3},
+                    {"muscle_id": "lats", "muscle_name": "Dorsal Ancho", "effective_set_credit": 0.25},
+                ]
+                _rdl_tips = [
+                    "Empuja la cadera atrás y extiende con fuerza desde el glúteo al subir.",
+                    "Mantén la carga (barra o mancuernas) pegada a las piernas para minimizar la fatiga lumbar.",
+                ]
+            else:
+                _rdl_prim = "Isquiosurales y Glúteo"
+                _rdl_reason = f"Flexión de rodilla equilibrada ({_knee_bot}°): reparto mixto entre isquiosurales y glúteo mayor."
+                _rdl_syns = [
+                    {"muscle_id": "lower_back", "muscle_name": "Erectores Espinales", "effective_set_credit": 0.4},
+                    {"muscle_id": "traps", "muscle_name": "Trapecio", "effective_set_credit": 0.3},
+                    {"muscle_id": "lats", "muscle_name": "Dorsal Ancho", "effective_set_credit": 0.25},
+                    {"muscle_id": "forearms", "muscle_name": "Antebrazos / Agarre", "effective_set_credit": 0.25},
+                ]
+                _rdl_tips = [
+                    "Controla la bajada hasta sentir estiramiento en la cadena posterior sin redondear la lumbar.",
+                    "Mantén la carga (barra o mancuernas) pegada a las piernas para minimizar la fatiga lumbar.",
+                ]
+            target_muscle = _rdl_prim
+            if isinstance(_stim, dict):
+                _stim["target_muscle"] = _rdl_prim
+                _stim["limiting_factor"] = {
+                    "muscle_id": "hamstrings" if "Isquios" in _rdl_prim else "glutes",
+                    "muscle_name": _rdl_prim,
+                    "effective_set_credit": 1.0,
+                    "reason": _rdl_reason,
+                }
+                _stim["synergists"] = _rdl_syns
+                _stim["actionable_adjustments"] = _rdl_tips
+
         if isinstance(_stim, dict) and isinstance(_stim.get("limiting_factor"), dict):
             if target_muscle and str(target_muscle).strip():
                 _stim["limiting_factor"]["muscle_name"] = str(target_muscle).strip()
                 _stim["target_muscle"] = str(target_muscle).strip()
             elif _stim["limiting_factor"].get("muscle_name"):
                 target_muscle = str(_stim["limiting_factor"]["muscle_name"])
+
+            # Anti-duplication rule: never repeat primary muscle (or core token) inside synergists
+            _prim_lower = str(_stim["limiting_factor"].get("muscle_name", "")).lower()
+            _prim_tokens = {w for w in _prim_lower.replace("(", " ").replace(")", " ").split() if len(w) >= 4}
+            if isinstance(_stim.get("synergists"), list):
+                _filtered_syns = []
+                for _syn in _stim["synergists"]:
+                    _sn_l = str(_syn.get("muscle_name", "")).lower()
+                    if _sn_l == _prim_lower or any(tok in _sn_l for tok in _prim_tokens):
+                        continue
+                    _filtered_syns.append(_syn)
+                _stim["synergists"] = _filtered_syns
 
     res_dict = {
         "fps": round(eff_fps_dyn, 2),
