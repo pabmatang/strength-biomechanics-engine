@@ -1765,15 +1765,9 @@ def optimize_video_with_ffmpeg(
     fd, out_path = tempfile.mkstemp(suffix="_opt.mp4")
     os.close(fd)
 
-    # Construct video filter guaranteeing physical upright orientation
-    if raw_rot == 90:
-        vf = f"transpose=1,scale=-2:{max_h},fps={target_fps}"
-    elif raw_rot == 270:
-        vf = f"transpose=2,scale=-2:{max_h},fps={target_fps}"
-    elif raw_rot == 180:
-        vf = f"hflip,vflip,scale=-2:{max_h},fps={target_fps}"
-    else:
-        vf = f"scale=-2:{max_h},fps={target_fps}"
+    # Modern ffmpeg auto-rotates 90/180/270 (rotate tag & displaymatrix) during decode.
+    # Applying manual transpose/hflip+vflip on top of autorotate flips videos upside down!
+    vf = f"scale=-2:{max_h},fps={target_fps}"
 
     seek_args: List[str] = []
     if start_time > 0.05:
@@ -4762,7 +4756,10 @@ def process_kinematics(
     vlm_analyze_s = 0.0
     _hybrid_tech_audit = None
 
-    _vlm_api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY")
+    _vlm_api_key = (gemini_api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip()
+    print(f"[VLM Gate] run_vlm={run_vlm} has_key={bool(_vlm_api_key)} n_frames={len(frames_rgb) if frames_rgb else 0}")
+    if run_vlm and not _vlm_api_key:
+        vlm_error = "GEMINI_API_KEY no configurada en entorno ni payload"
     if run_vlm and _vlm_api_key and frames_rgb and len(frames_rgb) > 0:
         try:
             _t_vsel = time.time()
@@ -6300,7 +6297,7 @@ def analyze(
     anthropometry=None,
     is_manual_override=False,
     gemini_api_key=None,
-    run_vlm=False,
+    run_vlm=True,
     **kwargs
 ) -> dict:
     """
@@ -6856,7 +6853,7 @@ def upload_complete(
     weight_kg=None,
     target_reps=None,
     anthropometry=None,
-    run_vlm=False,
+    run_vlm=True,
     **kwargs
 ) -> dict:
     """
