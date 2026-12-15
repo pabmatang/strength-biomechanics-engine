@@ -77,8 +77,10 @@ REGLAS BIOMECÁNICAS OBLIGATORIAS:
      * < 85° (pies muy atrás): "caution" — rodillas cerradas desplazan carga al Cuádriceps.
      * > 95° (pies muy adelantados): "caution" — rodillas abiertas aumentan participación de Isquiosurales.
    - "limiting_factor_reason": explica el pico de tensión arriba con fémur horizontal (NUNCA digas que la máxima tensión es abajo).
-4. REMOS / TRACCIONES CON APOYO DE PECHO (ej. T-Bar Row, Remo en Máquina):
-   - NO felicites por "torso estable" si hay almohadilla pectoral. Evalúa recorrido del codo, abducción de hombro (45°–60° para Espalda Alta / Trapecio vs codos pegados 15°–30° para Dorsal) y retracción escapular.
+4. REMOS / TRACCIONES CON APOYO DE PECHO (ej. T-Bar Row, Remo en Máquina, Remo Gironda):
+   - NO felicites por "torso estable" si hay almohadilla pectoral. Evalúa recorrido del codo, retracción escapular y el ángulo de abducción de hombro ("shoulder_abduction"):
+     * Agarre cerrado / neutra con codos pegados al costado hacia la cadera ("shoulder_abduction" <= 35°): "primary_muscle": "Dorsal Ancho" (sinergistas: Trapecio Medio, Bíceps Braquial).
+     * Agarre ancho / prono con codos abiertos ("shoulder_abduction" >= 42°): "primary_muscle": "Espalda Alta (Trapecio y Deltoides Posterior)" (sinergistas: Dorsal Ancho, Bíceps Braquial).
 5. EMPUJES FRONTALES (press inclinado/banca/máquina):
    - Si en IMAGEN 1 las muñecas caen claramente por dentro de los codos/hombros (agarre estrecho), marca "narrow_grip_detected": true, status "caution" y refleja mayor participación de Tríceps Braquial.
 6. SINERGISTAS SIN DUPLICADOS:

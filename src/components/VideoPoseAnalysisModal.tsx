@@ -581,7 +581,7 @@ function renderLeverSvgOverlay(leverAnchors: LeverAnchorsData, isUpperBody: bool
     <svg
       viewBox="0 0 1000 1000"
       preserveAspectRatio="none"
-      className="absolute inset-0 w-full h-full pointer-events-none"
+      className="absolute inset-0 w-full h-full pointer-events-none overflow-hidden"
     >
       <line
         x1={lineStart.x}

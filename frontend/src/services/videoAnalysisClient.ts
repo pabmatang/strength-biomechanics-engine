@@ -129,7 +129,7 @@ export function getAnalysisEngineMode(): 'edge_vlm' | 'cerebrium' {
   return raw === 'cerebrium' ? 'cerebrium' : 'edge_vlm';
 }
 
-const DEFAULT_VLM_WORKER_URL = 'https://2a3bc264-mia-vlm-proxy.pablo-mateos.workers.dev';
+const DEFAULT_VLM_WORKER_URL = 'https://c6a38fd4-mia-vlm-proxy.pablo-mateos.workers.dev';
 
 function getWorkerConfig(): { workerUrl: string; clientToken: string } {
   const workerUrl = (readEnvVar('VITE_VLM_WORKER_URL') || DEFAULT_VLM_WORKER_URL)
@@ -302,20 +302,20 @@ export function applyLeverGeometricGuards(
     }
   }
 
-  // Guard 2b: Anchor upper-body shoulder/elbow to MediaPipe when VLM omitted or drifted onto handle/load
+  // Guard 2b: Anchor upper-body shoulder/elbow to camera-facing MediaPipe lockedSide
   const isUpper = exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
   if (isUpper && mpJoints) {
-    if (mpJoints.shoulder.score >= 0.35) {
+    if (mpJoints.shoulder.score >= 0.4) {
       const mpSh = { x: clamp1000(mpJoints.shoulder.x * 1000), y: clamp1000(mpJoints.shoulder.y * 1000) };
-      if (!shoulderJoint || Math.hypot(shoulderJoint.x - mpSh.x, shoulderJoint.y - mpSh.y) > 130) {
+      if (!shoulderJoint || Math.hypot(shoulderJoint.x - mpSh.x, shoulderJoint.y - mpSh.y) > 60) {
         shoulderJoint = mpSh;
       }
     }
-    if (mpJoints.elbow.score >= 0.35) {
+    if (mpJoints.elbow.score >= 0.4) {
       const mpEl = { x: clamp1000(mpJoints.elbow.x * 1000), y: clamp1000(mpJoints.elbow.y * 1000) };
       const vlmTooCloseToLoad = elbowJoint ? Math.hypot(elbowJoint.x - loadPoint.x, elbowJoint.y - loadPoint.y) < 70 : true;
       const mpFurtherFromLoad = Math.hypot(mpEl.x - loadPoint.x, mpEl.y - loadPoint.y) > 70;
-      if (!elbowJoint || (vlmTooCloseToLoad && mpFurtherFromLoad) || Math.hypot(elbowJoint.x - mpEl.x, elbowJoint.y - mpEl.y) > 130) {
+      if (!elbowJoint || (vlmTooCloseToLoad && mpFurtherFromLoad) || Math.hypot(elbowJoint.x - mpEl.x, elbowJoint.y - mpEl.y) > 60) {
         elbowJoint = mpEl;
       }
     }

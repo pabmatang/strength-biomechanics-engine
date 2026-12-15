@@ -284,6 +284,16 @@ export function applyClinicalRulesPostProcess(
     peakLeverNorm = { ...peakLeverNorm, tension_minimal: false };
   }
 
+  const isPullRow = /row|remo|t_bar|gironda|dorian|pulldown|jal[oó]n/.test(`${exerciseType} ${exerciseName}`.toLowerCase());
+  if (isPullRow && !isRdl && !isHipThrust) {
+    const abd = peakSan.shoulder_abduction ?? stretchSan.shoulder_abduction;
+    if (abd !== null && abd <= 35) {
+      primMuscle = 'Dorsal Ancho';
+    } else if (abd !== null && abd >= 42) {
+      primMuscle = 'Espalda Alta (Trapecio y Deltoides Posterior)';
+    }
+  }
+
   return {
     ...parsed,
     stretch_alignment: stretchSan,
