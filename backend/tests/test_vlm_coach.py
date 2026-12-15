@@ -766,3 +766,167 @@ def test_rdl_strict_binary_separation_gluteo_vs_femoral():
         assert res.primary_muscle == expected_prim
         assert any(expected_syn in s.muscle_name.lower() for s in res.synergists)
         assert res.stretch_alignment.knee_angle == kn_val
+
+
+def test_hip_thrust_knee_lockout_rules_and_stimulus_copy():
+    from vlm_coach import analyze_technique_vlm
+
+    frames_rgb, _, _, _ = _make_synthetic_rdl_clip(n_frames=30, fps=15.0)
+    for kn_lock, exp_status, exp_note_sub, exp_top_syn in [
+        (76, "caution", "adelanta los pies", "cuádriceps"),
+        (108, "caution", "acerca los talones", "isquiosurales"),
+        (90, "optimal", "tibia vertical", "isquiosurales"),
+    ]:
+        payload = TechniqueAuditSchema(
+            knee_angle_lockout=kn_lock,
+            stretch_alignment=FrameAlignmentEvalSchema(
+                status="optimal",
+                hip_angle=95,
+                knee_angle=92,
+                torso_inclination=45,
+                clinical_note="Fondo controlado.",
+            ),
+            peak_alignment=FrameAlignmentEvalSchema(
+                status="optimal",
+                hip_angle=176,
+                knee_angle=kn_lock,
+                torso_inclination=85,
+                clinical_note="Bloqueo.",
+            ),
+            stretch_lever=FrameLeverAnchorsSchema(
+                load_point=AnchorPointSchema(x=500, y=680),
+                hip_joint=AnchorPointSchema(x=500, y=690),
+                knee_joint=AnchorPointSchema(x=660, y=620),
+                tension_minimal=False,
+            ),
+            peak_lever=FrameLeverAnchorsSchema(
+                load_point=AnchorPointSchema(x=500, y=500),
+                hip_joint=AnchorPointSchema(x=500, y=510),
+                knee_joint=AnchorPointSchema(x=660, y=515),
+                tension_minimal=True,  # must be stripped for hip_thrust!
+            ),
+            primary_muscle="Glúteo Mayor",
+            limiting_factor_reason="Limitado por la máxima flexión de cadera en la posición inferior.",
+            synergists=[],
+            actionable_adjustments=["Pausa arriba."],
+            technique_cues=[],
+        )
+        mock_c = SimpleNamespace(
+            models=SimpleNamespace(generate_content=lambda **kw: SimpleNamespace(text=payload.model_dump_json()))
+        )
+        res = analyze_technique_vlm(
+            stretch_frame_rgb=frames_rgb[10],
+            peak_frame_rgb=frames_rgb[20],
+            context={
+                "exercise_name": "Hip Thrust con Barra",
+                "exercise_type": "hip_thrust",
+                "equipment": "free_weight",
+                "catalog_primary_muscle": "Glúteo Mayor",
+            },
+            api_key="dummy",
+            client=mock_c,
+        )
+        assert res.primary_muscle == "Glúteo Mayor"
+        assert "extensión completa de cadera" in res.limiting_factor_reason.lower()
+        assert "posición inferior" not in res.limiting_factor_reason.lower()
+        assert res.peak_lever.tension_minimal is False
+        assert res.peak_alignment.status == exp_status
+        assert exp_note_sub in res.peak_alignment.clinical_note.lower()
+        assert exp_top_syn in res.synergists[0].muscle_name.lower()
+
+
+def test_hip_thrust_keyframe_guard_and_joint_overlay_and_row_fallback():
+    # 1. Verify Remo Dorian deterministic fallback no longer throws NameError: target_muscle
+    diag = main.generate_deterministic_clinical_audit(
+        exercise_type="t_bar_row",
+        body_region="upper",
+        total_reps=6,
+        intensity_metrics={"velocity_loss_pct": 20.0, "estimated_rir": "2", "estimated_rpe": 8.0, "failure_proximity": "effective_growth", "coach_verdict": "OK"},
+        repetitions_summary=[],
+        exercise_name="Technogym Pure Strength - Row (Remo Dorian)",
+    )
+    assert diag["stimulus_and_specificity"]["limiting_factor"]["muscle_name"]
+
+    # 2. Verify Hip Thrust keyframe guard replaces two nearly-identical top frames + emits joint_overlay
+    fps = 15.0
+    n_frames = 150
+    timestamps = [i / fps for i in range(n_frames)]
+    frames_rgb = [np.full((240, 180, 3), 24, dtype=np.uint8) for _ in range(n_frames)]
+    kps = []
+    boxes = [{"cx": 0.5, "cy": 0.58, "bw": 0.45, "bh": 0.40, "conf": 0.92} for _ in range(n_frames)]
+    for i in range(n_frames):
+        # 5 cycles of 30 frames (bottom at i=15, top at i=0/30)
+        p = 0.5 * (1.0 + math.cos(2.0 * math.pi * (i / 30.0)))
+        hp_y = 0.74 - 0.22 * p  # 0.74 bottom, 0.52 top
+        sh_y = 0.48
+        kn_y = 0.56
+        ak_y = 0.84
+        kps.append({
+            "left_shoulder": {"x": 0.32, "y": sh_y, "score": 0.92},
+            "left_elbow": {"x": 0.36, "y": 0.58, "score": 0.90},
+            "left_wrist": {"x": 0.45, "y": hp_y, "score": 0.90},
+            "left_hip": {"x": 0.48, "y": hp_y, "score": 0.94},
+            "left_knee": {"x": 0.65, "y": kn_y, "score": 0.92},
+            "left_ankle": {"x": 0.66, "y": ak_y, "score": 0.90},
+            "left_ear": {"x": 0.30, "y": 0.42, "score": 0.88},
+        })
+
+    # Mock VLM returning two top frames (i=60 and i=62) -> guard must override to (bottom, top)
+    bad_sel = KeyframeSelectionSchema(
+        scene_valid=True,
+        invalid_reason=None,
+        stretch_tile_idx=0,
+        peak_tile_idx=1,
+        camera_view="lateral",
+    )
+    ok_tech = TechniqueAuditSchema(
+        knee_angle_lockout=90,
+        stretch_alignment=FrameAlignmentEvalSchema(
+            status="optimal", hip_angle=92, knee_angle=92, torso_inclination=45, clinical_note="Fondo."
+        ),
+        peak_alignment=FrameAlignmentEvalSchema(
+            status="optimal", hip_angle=176, knee_angle=90, torso_inclination=85, clinical_note="Bloqueo."
+        ),
+        stretch_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=480, y=720),
+            hip_joint=AnchorPointSchema(x=480, y=740),
+            knee_joint=AnchorPointSchema(x=650, y=560),
+            tension_minimal=False,
+        ),
+        peak_lever=FrameLeverAnchorsSchema(
+            load_point=AnchorPointSchema(x=480, y=520),
+            hip_joint=AnchorPointSchema(x=480, y=520),
+            knee_joint=AnchorPointSchema(x=650, y=560),
+            tension_minimal=False,
+        ),
+        primary_muscle="Glúteo Mayor",
+        limiting_factor_reason="Pico de tensión en extensión completa de cadera.",
+        synergists=[SynergistItemSchema(muscle_name="Isquiosurales (Femoral)", effective_set_credit=0.3)],
+        actionable_adjustments=["Sostén 1s arriba."],
+        technique_cues=[],
+    )
+
+    with patch("main.select_keyframes_vlm", return_value=(bad_sel, 60, 62, 4.0, 4.13)), \
+         patch("main.analyze_technique_vlm", return_value=ok_tech):
+        res = main.process_kinematics(
+            raw_keypoints=kps,
+            timestamps=timestamps,
+            exercise_type="hip_thrust",
+            exercise_name="Hip Thrust con Barra",
+            target_muscle="Glúteo Mayor",
+            load_type="free_weight",
+            athlete_boxes=boxes,
+            frames_rgb=frames_rgb,
+            img_w=180,
+            img_h=240,
+            run_vlm=True,
+            gemini_api_key="dummy-key",
+        )
+
+    assert res["moment_arm_applicable"] is False
+    assert res["radiography"] is None
+    af = res["alignment_frames"]
+    assert len(af) == 2
+    # Guard overrode top/top to real bottom (hip y=0.74 -> 740) vs top (hip y=0.52 -> 520)
+    assert af[0]["joint_overlay"]["hip"][1] > af[1]["joint_overlay"]["hip"][1]
+    assert len(af[1]["angle_arcs"]) >= 1

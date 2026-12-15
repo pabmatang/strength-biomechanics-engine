@@ -1,0 +1,297 @@
+import React, { useState, useEffect } from 'react';
+import { X, Play, Eye, EyeOff } from 'lucide-react';
+import type { AlignmentFrame, AlignmentAngleArc } from '../services/modalBiomechanicsClient';
+import { formatAlignmentMetric, shouldDisplayAlignmentMetric } from '../utils/videoCompressor';
+
+interface AlignmentInspectModalProps {
+  frame: AlignmentFrame | null;
+  cardTitle: string;
+  exerciseType: string;
+  cameraPlane?: string;
+  isHipThrust?: boolean;
+  onClose: () => void;
+  onJumpToTimestamp: (tsSec: number) => void;
+}
+
+function buildArcSvgPath(
+  a: [number, number],
+  vertex: [number, number],
+  b: [number, number],
+  radius: number = 68
+): { path: string; labelPos: [number, number] } {
+  const angA = Math.atan2(a[1] - vertex[1], a[0] - vertex[0]);
+  const angB = Math.atan2(b[1] - vertex[1], b[0] - vertex[0]);
+  let diff = angB - angA;
+  while (diff > Math.PI) diff -= 2 * Math.PI;
+  while (diff < -Math.PI) diff += 2 * Math.PI;
+  const sweepFlag = diff >= 0 ? 1 : 0;
+
+  const startX = vertex[0] + radius * Math.cos(angA);
+  const startY = vertex[1] + radius * Math.sin(angA);
+  const endX = vertex[0] + radius * Math.cos(angB);
+  const endY = vertex[1] + radius * Math.sin(angB);
+  const midAng = angA + diff * 0.5;
+  const labelPos: [number, number] = [
+    Math.max(40, Math.min(960, vertex[0] + (radius + 36) * Math.cos(midAng))),
+    Math.max(30, Math.min(970, vertex[1] + (radius + 36) * Math.sin(midAng))),
+  ];
+
+  const path = `M ${vertex[0]} ${vertex[1]} L ${startX.toFixed(1)} ${startY.toFixed(1)} A ${radius} ${radius} 0 0 ${sweepFlag} ${endX.toFixed(1)} ${endY.toFixed(1)} Z`;
+  return { path, labelPos };
+}
+
+export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
+  frame,
+  cardTitle,
+  exerciseType,
+  cameraPlane,
+  isHipThrust = false,
+  onClose,
+  onJumpToTimestamp,
+}) => {
+  const [showAngles, setShowAngles] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (!frame) return;
+    setShowAngles(true);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [frame, onClose]);
+
+  if (!frame) return null;
+
+  const overlay = frame.joint_overlay || {};
+  const arcs: AlignmentAngleArc[] = frame.angle_arcs || [];
+  const badgeCls =
+    frame.status === 'risk'
+      ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+      : frame.status === 'caution'
+      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+      : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+  const badgeLabel =
+    frame.status === 'risk' ? 'Riesgo' : frame.status === 'caution' ? 'Precaución' : 'Óptima';
+
+  const segments: Array<[string, string, string]> = [
+    ['shoulder', 'hip', '#F59E0B'],
+    ['hip', 'knee', '#38BDF8'],
+    ['knee', 'ankle', '#38BDF8'],
+    ['shoulder', 'elbow', '#38BDF8'],
+    ['elbow', 'wrist', '#38BDF8'],
+  ];
+
+  const anklePt = overlay.ankle;
+
+  return (
+    <div
+      data-testid="alignment-inspect-modal"
+      className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-4xl bg-slate-950 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl flex flex-col lg:flex-row max-h-[92vh]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Left: Large Photo + Precision SVG Angle Overlay */}
+        <div className="relative flex-1 bg-black flex items-center justify-center min-h-[280px] sm:min-h-[380px] overflow-hidden">
+          {frame.snapshot_b64 && (
+            <img
+              src={`data:image/jpeg;base64,${frame.snapshot_b64}`}
+              alt={cardTitle}
+              className="w-full h-full max-h-[65vh] object-contain"
+            />
+          )}
+
+          {showAngles && Object.keys(overlay).length > 0 && (
+            <svg
+              viewBox="0 0 1000 1000"
+              preserveAspectRatio="xMidYMid meet"
+              className="absolute inset-0 w-full h-full pointer-events-none"
+            >
+              {/* Hip Thrust vertical shin reference line from ankle */}
+              {isHipThrust && anklePt && (
+                <line
+                  x1={anklePt[0]}
+                  y1={anklePt[1]}
+                  x2={anklePt[0]}
+                  y2={Math.max(20, anklePt[1] - 260)}
+                  stroke="#94A3B8"
+                  strokeWidth={2}
+                  strokeDasharray="8 6"
+                  strokeOpacity={0.7}
+                />
+              )}
+
+              {/* Segment lines */}
+              {segments.map(([fromK, toK, segColor]) => {
+                const p1 = overlay[fromK];
+                const p2 = overlay[toK];
+                if (!p1 || !p2) return null;
+                return (
+                  <line
+                    key={`${fromK}-${toK}`}
+                    x1={p1[0]}
+                    y1={p1[1]}
+                    x2={p2[0]}
+                    y2={p2[1]}
+                    stroke={segColor}
+                    strokeWidth={3}
+                    strokeLinecap="round"
+                    strokeOpacity={0.85}
+                  />
+                );
+              })}
+
+              {/* Angle arcs & floating pills */}
+              {arcs.map((arc) => {
+                const pA = overlay[arc.a];
+                const pV = overlay[arc.vertex];
+                const pB = overlay[arc.b];
+                if (!pA || !pV || !pB) return null;
+                const { path, labelPos } = buildArcSvgPath(pA, pV, pB, 68);
+                return (
+                  <g key={arc.id}>
+                    <path
+                      d={path}
+                      fill={arc.color}
+                      fillOpacity={0.16}
+                      stroke={arc.color}
+                      strokeWidth={2}
+                      strokeOpacity={0.75}
+                    />
+                    <rect
+                      x={labelPos[0] - 40}
+                      y={labelPos[1] - 18}
+                      width={80}
+                      height={32}
+                      rx={10}
+                      fill="#020617"
+                      fillOpacity={0.9}
+                      stroke={arc.color}
+                      strokeWidth={2}
+                    />
+                    <text
+                      x={labelPos[0]}
+                      y={labelPos[1] + 4}
+                      textAnchor="middle"
+                      fill="#F8FAFC"
+                      fontSize="22"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      {arc.degrees}°
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Joint vertices */}
+              {Object.entries(overlay).map(([jKey, pt]) => (
+                <circle
+                  key={jKey}
+                  cx={pt[0]}
+                  cy={pt[1]}
+                  r={7}
+                  fill="#F8FAFC"
+                  stroke="#020617"
+                  strokeWidth={2}
+                />
+              ))}
+            </svg>
+          )}
+
+          {/* Top-left overlay toggle */}
+          <button
+            type="button"
+            onClick={() => setShowAngles((prev) => !prev)}
+            className="absolute top-3 left-3 px-2.5 py-1 rounded-xl bg-black/80 hover:bg-slate-900 border border-slate-700 text-[11px] font-bold text-slate-100 flex items-center gap-1.5 transition"
+          >
+            {showAngles ? <Eye className="w-3.5 h-3.5 text-cyan-400" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
+            <span>{showAngles ? 'Ver ángulos: ON' : 'Ver ángulos: OFF'}</span>
+          </button>
+
+          <span className={`absolute top-3 right-3 text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${badgeCls}`}>
+            {badgeLabel}
+          </span>
+        </div>
+
+        {/* Right / Bottom: Technical Phase Analysis */}
+        <div className="w-full lg:w-80 p-4 sm:p-5 bg-slate-900/95 border-t lg:border-t-0 lg:border-l border-slate-800 flex flex-col justify-between gap-4 overflow-y-auto">
+          <div className="space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-cyan-400 block">
+                  Inspección Articular · {frame.timestamp_sec.toFixed(1)}s
+                </span>
+                <h3 className="text-sm font-black text-white">{cardTitle}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Cerrar inspección"
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {(frame.metrics || frame.angles) && (
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(frame.metrics || frame.angles || {})
+                  .filter(
+                    ([mKey, mVal]) =>
+                      mVal !== null &&
+                      mVal !== undefined &&
+                      !Number.isNaN(Number(mVal)) &&
+                      shouldDisplayAlignmentMetric(mKey, exerciseType, cameraPlane)
+                  )
+                  .map(([mKey, mVal]) => {
+                    const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
+                    const isHtKnee = isHipThrust && (mKey === 'knee_deg' || mKey === 'knee');
+                    return (
+                      <span
+                        key={mKey}
+                        className="text-[11px] font-mono px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-cyan-300"
+                      >
+                        {label}: {formatted}
+                        {isHtKnee ? ' · Óptimo 85°–95°' : ''}
+                      </span>
+                    );
+                  })}
+              </div>
+            )}
+
+            <div className="p-3 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
+                Diagnóstico biomecánico
+              </span>
+              {frame.clinical_note ? (
+                <p className="text-xs text-slate-200 leading-relaxed">{frame.clinical_note}</p>
+              ) : (
+                (frame.notes || []).map((note, idx) => (
+                  <p key={idx} className="text-xs text-slate-200 leading-relaxed">
+                    • {note}
+                  </p>
+                ))
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              onJumpToTimestamp(frame.timestamp_sec);
+              onClose();
+            }}
+            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/25 transition"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            <span>Ir a este instante en el vídeo ({frame.timestamp_sec.toFixed(1)}s)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

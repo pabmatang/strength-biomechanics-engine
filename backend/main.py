@@ -1085,7 +1085,7 @@ def generate_deterministic_clinical_audit(
             "Pausa de 1 segundo en estiramiento máximo para mayor estímulo hipertrófico."
         ]
     elif "row" in ex_lower or "remo" in ex_lower or "pulldown" in ex_lower or "jalon" in ex_lower or "t_bar" in ex_lower or "dorian" in ex_lower:
-        is_upper_b = any(k in ex_lower for k in ("t_bar", "upper_back", "traps", "dorian", "espalda_alta")) or "upper_back" in str(target_muscle).lower()
+        is_upper_b = any(k in ex_lower for k in ("t_bar", "upper_back", "traps", "dorian", "espalda_alta")) or "upper_back" in str(formal_name).lower()
         limiting = {
             "muscle_id": "upper_back" if is_upper_b else "lats",
             "muscle_name": "Espalda Alta (Trapecio/Romboides)" if is_upper_b else "Dorsal Ancho",
@@ -1113,7 +1113,7 @@ def generate_deterministic_clinical_audit(
             "muscle_id": "glutes",
             "muscle_name": "Glúteo Mayor",
             "effective_set_credit": 1.0,
-            "reason": "Máximo brazo de momento en extensión terminal de cadera (acortamiento)."
+            "reason": "Pico de tensión en extensión completa de cadera (bloqueo superior), donde el fémur queda horizontal y la resistencia alcanza su máximo brazo de palanca."
         }
         synergists = [
             {"muscle_id": "hamstrings", "muscle_name": "Isquiosurales", "effective_set_credit": 0.4},
@@ -3307,9 +3307,17 @@ def process_kinematics(
     # Native ViTPose Geometry Audit (Strictly Immutable 2D Vision - No Synthetic Joint Alterations)
     proximal_source = "vitpose_native"
     prox_err = 0.0
+    _ex_comb_early = f"{exercise_type} {exercise_name or ''}".lower()
+    moment_arm_applicable = not (
+        "hip_thrust" in _ex_comb_early
+        or "hip thrust" in _ex_comb_early
+        or "glute_bridge" in _ex_comb_early
+        or "puente" in _ex_comb_early
+    )
     debug_pose_audit = {
         "camera_plane": camera_plane,
         "moment_arms_2d_valid": bool(moment_arms_2d_valid),
+        "moment_arm_applicable": bool(moment_arm_applicable),
         "locked_side": locked_side,
         "proximal_source": "vitpose_native",
         "proximal_vitpose_error": 0.0,
@@ -5019,6 +5027,43 @@ def process_kinematics(
     vlm_analyze_s = 0.0
     _hybrid_tech_audit = None
 
+    moment_arm_applicable = not (is_hip_thrust or "glute_bridge" in ex_combined or "puente" in ex_combined)
+
+    def _build_joint_overlay_and_arcs(
+        f_idx: int,
+        metrics_dict: Dict[str, Any],
+        vlm_lever: Any = None,
+    ) -> Tuple[Dict[str, List[int]], List[Dict[str, Any]]]:
+        keys_needed = ("shoulder", "elbow", "wrist", "hip") if is_upper_body else ("shoulder", "hip", "knee", "ankle")
+        overlay: Dict[str, List[int]] = {}
+        for jk in keys_needed:
+            if jk in primary_joints and f_idx < len(primary_joints[jk]["x"]):
+                sc = float(primary_joints[jk]["score"][f_idx])
+                vx = int(round(float(primary_joints[jk]["x"][f_idx]) * 1000.0))
+                vy = int(round(float(primary_joints[jk]["y"][f_idx]) * 1000.0))
+                if sc >= 0.55 or (0 <= vx <= 1000 and 0 <= vy <= 1000):
+                    overlay[jk] = [max(0, min(1000, vx)), max(0, min(1000, vy))]
+        if not is_upper_body and vlm_lever is not None:
+            hp_v = getattr(vlm_lever, "hip_joint", None) or getattr(vlm_lever, "primary_joint", None)
+            kn_v = getattr(vlm_lever, "knee_joint", None) or getattr(vlm_lever, "secondary_joint", None)
+            if hp_v is not None and ("hip" not in overlay or float(primary_joints.get("hip", {}).get("score", [0])[f_idx]) < 0.55):
+                overlay["hip"] = [int(hp_v.x), int(hp_v.y)]
+            if kn_v is not None and ("knee" not in overlay or float(primary_joints.get("knee", {}).get("score", [0])[f_idx]) < 0.55):
+                overlay["knee"] = [int(kn_v.x), int(kn_v.y)]
+
+        arcs: List[Dict[str, Any]] = []
+        if is_upper_body:
+            if "elbow_deg" in metrics_dict and all(k in overlay for k in ("shoulder", "elbow", "wrist")):
+                arcs.append({"id": "elbow", "label": "Codo", "degrees": int(metrics_dict["elbow_deg"]), "a": "shoulder", "vertex": "elbow", "b": "wrist", "color": "#38BDF8"})
+            if "shoulder_abduction_deg" in metrics_dict and all(k in overlay for k in ("hip", "shoulder", "elbow")):
+                arcs.append({"id": "shoulder", "label": "Hombro", "degrees": int(metrics_dict["shoulder_abduction_deg"]), "a": "hip", "vertex": "shoulder", "b": "elbow", "color": "#F59E0B"})
+        else:
+            if "hip_deg" in metrics_dict and all(k in overlay for k in ("shoulder", "hip", "knee")):
+                arcs.append({"id": "hip", "label": "Cadera", "degrees": int(metrics_dict["hip_deg"]), "a": "shoulder", "vertex": "hip", "b": "knee", "color": "#F59E0B"})
+            if "knee_deg" in metrics_dict and all(k in overlay for k in ("hip", "knee", "ankle")):
+                arcs.append({"id": "knee", "label": "Rodilla", "degrees": int(metrics_dict["knee_deg"]), "a": "hip", "vertex": "knee", "b": "ankle", "color": "#38BDF8"})
+        return overlay, arcs
+
     _vlm_api_key = (gemini_api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip()
     print(f"[VLM Gate] run_vlm={run_vlm} has_key={bool(_vlm_api_key)} n_frames={len(frames_rgb) if frames_rgb else 0}")
     if run_vlm and not _vlm_api_key:
@@ -5027,6 +5072,24 @@ def process_kinematics(
         try:
             _t_vsel = time.time()
             _clip_dur_expected = float(timestamps[-1] - timestamps[0]) if len(timestamps) > 1 else 0.0
+
+            _ht_custom_win = None
+            _ht_stretch_cand = None
+            _ht_peak_cand = None
+            _hip_y_vec = np.asarray(primary_joints["hip"]["y"], dtype=np.float64) if "hip" in primary_joints else np.zeros(n_frames, dtype=np.float64)
+            if is_hip_thrust and len(rep_candidates) >= 1 and len(_hip_y_vec) == n_frames:
+                _ht_med = rep_candidates[len(rep_candidates) // 2]
+                _ht_sf = max(0, int(_ht_med.get("start_frame", 0)))
+                _ht_ef = min(n_frames - 1, int(_ht_med.get("end_frame", n_frames - 1)))
+                if _ht_ef > _ht_sf:
+                    _ht_stretch_cand = _nearest_present_in_range(_ht_sf + int(np.argmax(_hip_y_vec[_ht_sf : _ht_ef + 1])), _ht_sf, _ht_ef)
+                    _ht_peak_cand = _nearest_present_in_range(_ht_sf + int(np.argmin(_hip_y_vec[_ht_sf : _ht_ef + 1])), _ht_sf, _ht_ef)
+                    _pad_ht = max(1, int(round(0.3 * eff_fps_dyn)))
+                    _ht_custom_win = (
+                        max(0, min(_ht_stretch_cand, _ht_peak_cand) - _pad_ht),
+                        min(n_frames - 1, max(_ht_stretch_cand, _ht_peak_cand) + _pad_ht),
+                    )
+
             _kf_sel, _vlm_fs, _vlm_fp, _vlm_ts_s, _vlm_ts_p = select_keyframes_vlm(
                 frames_rgb=frames_rgb,
                 timestamps=timestamps,
@@ -5036,6 +5099,7 @@ def process_kinematics(
                 api_key=_vlm_api_key,
                 expected_duration_s=_clip_dur_expected,
                 timeout_s=15.0,
+                custom_window_frames=_ht_custom_win,
             )
             vlm_select_s = round(time.time() - _t_vsel, 3)
 
@@ -5051,6 +5115,21 @@ def process_kinematics(
             else:
                 f_stretch = _vlm_fs
                 f_peak = _vlm_fp
+                if is_hip_thrust and _ht_stretch_cand is not None and _ht_peak_cand is not None:
+                    _ht_y_ok = float(_hip_y_vec[f_stretch]) > float(_hip_y_vec[f_peak]) + 0.06
+                    _ht_ang_ok = (float(clean_hp[f_peak]) - float(clean_hp[f_stretch])) >= 30.0 if (f_peak < len(clean_hp) and f_stretch < len(clean_hp)) else True
+                    if not (_ht_y_ok and _ht_ang_ok):
+                        f_stretch = _ht_stretch_cand
+                        f_peak = _ht_peak_cand
+                        canonical_joints_list = ["shoulder", "elbow", "wrist", "hip", "knee", "ankle", "ear"]
+                        joints_stretch = {
+                            c_name: [round(float(primary_joints[c_name]["x"][f_stretch]), 4), round(float(primary_joints[c_name]["y"][f_stretch]), 4)]
+                            for c_name in canonical_joints_list if c_name in primary_joints
+                        }
+                        joints_peak = {
+                            c_name: [round(float(primary_joints[c_name]["x"][f_peak]), 4), round(float(primary_joints[c_name]["y"][f_peak]), 4)]
+                            for c_name in canonical_joints_list if c_name in primary_joints
+                        }
                 snapshot_stretch_b64 = encode_snapshot_jpeg_b64(frames_rgb[f_stretch], max_dim=480, quality=80)
                 snapshot_peak_b64 = encode_snapshot_jpeg_b64(frames_rgb[f_peak], max_dim=480, quality=80)
                 if _kf_sel.camera_view == "frontal":
@@ -5126,6 +5205,11 @@ def process_kinematics(
         _t0_clip_v = float(timestamps[0]) if timestamps else 0.0
         _ts_s_v = round(max(0.0, float(timestamps[f_stretch] - _t0_clip_v)), 2) if f_stretch < len(timestamps) else 0.0
         _ts_p_v = round(max(0.0, float(timestamps[f_peak] - _t0_clip_v)), 2) if f_peak < len(timestamps) else 0.0
+        _m_stretch_v = _vlm_metrics_dict(_hybrid_tech_audit.stretch_alignment, f_stretch)
+        _m_peak_v = _vlm_metrics_dict(_hybrid_tech_audit.peak_alignment, f_peak)
+        _ov_s, _arcs_s = _build_joint_overlay_and_arcs(f_stretch, _m_stretch_v, _hybrid_tech_audit.stretch_lever)
+        _ov_p, _arcs_p = _build_joint_overlay_and_arcs(f_peak, _m_peak_v, _hybrid_tech_audit.peak_lever)
+
         alignment_frames = [
             {
                 "id": "stretch",
@@ -5133,10 +5217,12 @@ def process_kinematics(
                 "label": "Máxima Tensión",
                 "timestamp_sec": _ts_s_v,
                 "status": _hybrid_tech_audit.stretch_alignment.status,
-                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.stretch_alignment, f_stretch),
+                "metrics": _m_stretch_v,
                 "clinical_note": _hybrid_tech_audit.stretch_alignment.clinical_note,
                 "snapshot_b64": snapshot_stretch_b64,
                 "joints": joints_stretch,
+                "joint_overlay": _ov_s,
+                "angle_arcs": _arcs_s,
             },
             {
                 "id": "contraction",
@@ -5144,64 +5230,69 @@ def process_kinematics(
                 "label": "Contracción / Bloqueo",
                 "timestamp_sec": _ts_p_v,
                 "status": _hybrid_tech_audit.peak_alignment.status,
-                "metrics": _vlm_metrics_dict(_hybrid_tech_audit.peak_alignment, f_peak),
+                "metrics": _m_peak_v,
                 "clinical_note": _hybrid_tech_audit.peak_alignment.clinical_note,
                 "snapshot_b64": snapshot_peak_b64,
                 "joints": joints_peak,
+                "joint_overlay": _ov_p,
+                "angle_arcs": _arcs_p,
             },
         ]
 
-        _box_s = athlete_boxes[f_stretch] if (athlete_boxes and f_stretch < len(athlete_boxes) and isinstance(athlete_boxes[f_stretch], dict)) else None
-        _box_p = athlete_boxes[f_peak] if (athlete_boxes and f_peak < len(athlete_boxes) and isinstance(athlete_boxes[f_peak], dict)) else None
-        _kn_bot = _hybrid_tech_audit.knee_angle_bottom or _hybrid_tech_audit.stretch_alignment.knee_angle
-        _guarded_stretch_lever = apply_hybrid_rdl_lever_guard(
-            _hybrid_tech_audit.stretch_lever,
-            f_stretch,
-            primary_joints,
-            is_standing_hip_hinge,
-            ex_combined,
-            athlete_box=_box_s,
-            knee_angle_bottom=_kn_bot,
-        )
-        _guarded_peak_lever = apply_hybrid_rdl_lever_guard(
-            _hybrid_tech_audit.peak_lever,
-            f_peak,
-            primary_joints,
-            is_standing_hip_hinge,
-            ex_combined,
-            athlete_box=_box_p,
-        )
-        _rad_s_b64 = render_moment_arm_overlay(frames_rgb[f_stretch], _guarded_stretch_lever)
-        _rad_p_b64 = render_moment_arm_overlay(frames_rgb[f_peak], _guarded_peak_lever)
+        if not moment_arm_applicable:
+            radiography_payload = None
+        else:
+            _box_s = athlete_boxes[f_stretch] if (athlete_boxes and f_stretch < len(athlete_boxes) and isinstance(athlete_boxes[f_stretch], dict)) else None
+            _box_p = athlete_boxes[f_peak] if (athlete_boxes and f_peak < len(athlete_boxes) and isinstance(athlete_boxes[f_peak], dict)) else None
+            _kn_bot = _hybrid_tech_audit.knee_angle_bottom or _hybrid_tech_audit.stretch_alignment.knee_angle
+            _guarded_stretch_lever = apply_hybrid_rdl_lever_guard(
+                _hybrid_tech_audit.stretch_lever,
+                f_stretch,
+                primary_joints,
+                is_standing_hip_hinge,
+                ex_combined,
+                athlete_box=_box_s,
+                knee_angle_bottom=_kn_bot,
+            )
+            _guarded_peak_lever = apply_hybrid_rdl_lever_guard(
+                _hybrid_tech_audit.peak_lever,
+                f_peak,
+                primary_joints,
+                is_standing_hip_hinge,
+                ex_combined,
+                athlete_box=_box_p,
+            )
+            _rad_s_b64 = render_moment_arm_overlay(frames_rgb[f_stretch], _guarded_stretch_lever)
+            _rad_p_b64 = render_moment_arm_overlay(frames_rgb[f_peak], _guarded_peak_lever)
 
-        def _lever_split_dict(lv) -> Dict[str, Any]:
-            if lv.tension_minimal:
+            def _lever_split_dict(lv) -> Dict[str, Any]:
+                if lv.tension_minimal:
+                    return {
+                        "primary_pct": 0.0,
+                        "secondary_pct": 0.0,
+                        "tension_minimal": True,
+                        "label": "Tensión mínima (carga alineada sobre el eje)",
+                    }
+                sp = lv.moment_arm_split or []
+                p_val = float(sp[0].pct) if len(sp) >= 1 else 70.0
+                s_val = float(sp[1].pct) if len(sp) >= 2 else round(100.0 - p_val, 1)
                 return {
-                    "primary_pct": 0.0,
-                    "secondary_pct": 0.0,
-                    "tension_minimal": True,
-                    "label": "Tensión mínima (carga alineada sobre el eje)",
+                    "primary_pct": round(p_val, 1),
+                    "secondary_pct": round(s_val, 1),
+                    "tension_minimal": False,
                 }
-            sp = lv.moment_arm_split or []
-            p_val = float(sp[0].pct) if len(sp) >= 1 else 70.0
-            s_val = float(sp[1].pct) if len(sp) >= 2 else round(100.0 - p_val, 1)
-            return {
-                "primary_pct": round(p_val, 1),
-                "secondary_pct": round(s_val, 1),
-                "tension_minimal": False,
-            }
 
-        radiography_payload = {
-            "stretch_frame_idx": int(f_stretch),
-            "peak_frame_idx": int(f_peak),
-            "stretch_timestamp_sec": _ts_s_v,
-            "peak_timestamp_sec": _ts_p_v,
-            "stretch_snapshot_b64": _rad_s_b64 or snapshot_stretch_b64,
-            "peak_snapshot_b64": _rad_p_b64 or snapshot_peak_b64,
-            "stretch_lever_pct": _lever_split_dict(_guarded_stretch_lever),
-            "peak_lever_pct": _lever_split_dict(_guarded_peak_lever),
-            "vector_rendered": True,
-        }
+            radiography_payload = {
+                "stretch_frame_idx": int(f_stretch),
+                "peak_frame_idx": int(f_peak),
+                "stretch_timestamp_sec": _ts_s_v,
+                "peak_timestamp_sec": _ts_p_v,
+                "stretch_snapshot_b64": _rad_s_b64 or snapshot_stretch_b64,
+                "peak_snapshot_b64": _rad_p_b64 or snapshot_peak_b64,
+                "stretch_lever_pct": _lever_split_dict(_guarded_stretch_lever),
+                "peak_lever_pct": _lever_split_dict(_guarded_peak_lever),
+                "vector_rendered": True,
+            }
     else:
         alignment_frames = [
             _build_alignment_frame(
@@ -5223,16 +5314,23 @@ def process_kinematics(
                 False,
             ),
         ]
-        radiography_payload = {
-            "stretch_frame_idx": int(f_stretch),
-            "peak_frame_idx": int(f_peak),
-            "stretch_timestamp_sec": alignment_frames[0]["timestamp_sec"],
-            "peak_timestamp_sec": alignment_frames[1]["timestamp_sec"],
-            "stretch_snapshot_b64": snapshot_stretch_b64,
-            "peak_snapshot_b64": snapshot_peak_b64,
-            "stretch_lever_pct": _compute_lever_pct_with_floor(f_stretch),
-            "peak_lever_pct": _compute_lever_pct_with_floor(f_peak),
-        }
+        for _af_fb, _f_fb in ((alignment_frames[0], f_stretch), (alignment_frames[1], f_peak)):
+            _ov_fb, _arcs_fb = _build_joint_overlay_and_arcs(_f_fb, _af_fb.get("metrics") or _af_fb.get("angles") or {})
+            _af_fb["joint_overlay"] = _ov_fb
+            _af_fb["angle_arcs"] = _arcs_fb
+        if not moment_arm_applicable:
+            radiography_payload = None
+        else:
+            radiography_payload = {
+                "stretch_frame_idx": int(f_stretch),
+                "peak_frame_idx": int(f_peak),
+                "stretch_timestamp_sec": alignment_frames[0]["timestamp_sec"],
+                "peak_timestamp_sec": alignment_frames[1]["timestamp_sec"],
+                "stretch_snapshot_b64": snapshot_stretch_b64,
+                "peak_snapshot_b64": snapshot_peak_b64,
+                "stretch_lever_pct": _compute_lever_pct_with_floor(f_stretch),
+                "peak_lever_pct": _compute_lever_pct_with_floor(f_peak),
+            }
     render_snapshots_s = round(time.time() - t_render_start, 3)
 
     # 8.5 Layer 2: Finalize vlm_result (from Hybrid VLM Coach or Deterministic Audit)
@@ -6133,6 +6231,7 @@ def process_kinematics(
         "camera_plane": camera_plane,
         "camera_stability": camera_stability,
         "moment_arms_2d_valid": bool(moment_arms_2d_valid),
+        "moment_arm_applicable": bool(moment_arm_applicable),
         "debug_pose_audit": debug_pose_audit,
         "hide_torso_line": bool(hide_torso_line),
         "hide_neck_line": bool(hide_neck_line),

@@ -43,7 +43,8 @@ import {
   Target,
   Sparkles,
   Compass,
-  ZoomIn
+  ZoomIn,
+  Maximize2,
 } from 'lucide-react';
 import { AnthropometricProfileModal } from './AnthropometricProfileModal';
 import { EffectiveVolumeAudit } from './EffectiveVolumeAudit';
@@ -61,9 +62,11 @@ import { type MachineResistanceProfile } from '../utils/machinePhysicsEngine';
 import { isSuperUserMode } from '../utils/superuserCurveStore';
 import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric, createFrozenTrimRange, resolveEffectivePlayerRange, shouldDisplayAlignmentMetric, DEFAULT_TECHNIQUE_ACCORDIONS, type FrozenTrimRange } from '../utils/videoCompressor';
 import { useOptionalVideoAnalysisQueue } from '../context/VideoAnalysisQueueContext';
+import { AlignmentInspectModal } from './AlignmentInspectModal';
 import {
   analyzeVideoWithModal,
   requestCoachReviewWithModal,
+  AlignmentFrame,
   BiomechanicsAnalysisResponse,
   BiomechanicsFrame,
   ExerciseConfig,
@@ -1170,6 +1173,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [accMomentOpen, setAccMomentOpen] = useState<boolean>(false);
   const [accCuesOpen, setAccCuesOpen] = useState<boolean>(false);
   const [accStimulusOpen, setAccStimulusOpen] = useState<boolean>(true);
+  const [inspectedAlignmentFrame, setInspectedAlignmentFrame] = useState<{ frame: AlignmentFrame; title: string } | null>(null);
   const [activeTimelineCue, setActiveTimelineCue] = useState<TimelineCue | null>(null);
   const [stimulusDisplayMode, setStimulusDisplayMode] = useState<'video' | 'snapshots'>('snapshots');
   const [activeSnapshotTab, setActiveSnapshotTab] = useState<'both' | 'stretch' | 'peak'>('both');
@@ -4435,31 +4439,48 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                             const badgeLabel =
                               af.status === 'risk' ? 'Riesgo' : af.status === 'caution' ? 'Precaución' : 'Óptima';
                             return (
-                              <button
+                              <div
                                 key={af.id}
-                                type="button"
-                                onClick={() => {
-                                  if (videoElementRef.current) {
-                                    videoElementRef.current.pause();
-                                    setIsVideoPlaying(false);
-                                    seekToRelative(Math.max(0, af.timestamp_sec));
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => setInspectedAlignmentFrame({ frame: af, title: cardTitle })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setInspectedAlignmentFrame({ frame: af, title: cardTitle });
                                   }
                                 }}
-                                className="text-left rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-500/50 transition overflow-hidden flex flex-col"
+                                className="text-left rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-500/50 transition overflow-hidden flex flex-col cursor-pointer group"
                               >
                                 {af.snapshot_b64 && (
                                   <div className="relative w-full aspect-[4/3] bg-black overflow-hidden">
                                     <img
                                       src={`data:image/jpeg;base64,${af.snapshot_b64}`}
                                       alt={af.title}
-                                      className="w-full h-full object-contain"
+                                      className="w-full h-full object-contain group-hover:scale-[1.02] transition-transform"
                                     />
+                                    <span className="absolute top-2 left-2 p-1 rounded-lg bg-black/70 border border-slate-700/80 text-slate-200 opacity-80 group-hover:opacity-100">
+                                      <Maximize2 className="w-3 h-3" />
+                                    </span>
                                     <span className={`absolute top-2 right-2 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${badgeCls}`}>
                                       {badgeLabel}
                                     </span>
-                                    <span className="absolute bottom-2 left-2 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/75 text-cyan-300">
-                                      {af.timestamp_sec.toFixed(1)}s
-                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (videoElementRef.current) {
+                                          videoElementRef.current.pause();
+                                          setIsVideoPlaying(false);
+                                          seekToRelative(Math.max(0, af.timestamp_sec));
+                                        }
+                                      }}
+                                      title="Ir a este instante en el vídeo"
+                                      className="absolute bottom-2 left-2 text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-black/80 hover:bg-cyan-950 border border-cyan-500/40 text-cyan-300 flex items-center gap-1 transition"
+                                    >
+                                      <Play className="w-2.5 h-2.5 fill-current" />
+                                      <span>{af.timestamp_sec.toFixed(1)}s</span>
+                                    </button>
                                   </div>
                                 )}
                                 <div className="p-2.5 space-y-1.5">
@@ -4491,7 +4512,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                                     ))
                                   )}
                                 </div>
-                              </button>
+                              </div>
                             );
                           })}
                         </div>
@@ -4505,7 +4526,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   )}
                 </div>
 
-                {/* ACORDEÓN 2: Brazo de Momento (Radiografía) (plegado por defecto) */}
+                {/* ACORDEÓN 2: Brazo de Momento (Radiografía) (oculto en Hip Thrust / plegado por defecto) */}
+                {analysisData?.moment_arm_applicable !== false && !/hip_thrust|glute_bridge/i.test(exStr) && (
                 <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
                   <button
                     type="button"
@@ -4577,6 +4599,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     </div>
                   )}
                 </div>
+                )}
 
                 {/* ACORDEÓN 3: Hitos Clave (plegado por defecto, máx. 3 tarjetas) */}
                 {validCues.length > 0 && (
@@ -4982,6 +5005,21 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
           />
         )}
       </div>
+      <AlignmentInspectModal
+        frame={inspectedAlignmentFrame?.frame ?? null}
+        cardTitle={inspectedAlignmentFrame?.title ?? ''}
+        exerciseType={String(analysisData?.detected_exercise_type || activeExercise.exerciseType || '')}
+        cameraPlane={analysisData?.camera_plane}
+        isHipThrust={/hip_thrust|glute_bridge/i.test(String(analysisData?.detected_exercise_type || activeExercise.exerciseType || ''))}
+        onClose={() => setInspectedAlignmentFrame(null)}
+        onJumpToTimestamp={(ts) => {
+          if (videoElementRef.current) {
+            videoElementRef.current.pause();
+            setIsVideoPlaying(false);
+            seekToRelative(Math.max(0, ts));
+          }
+        }}
+      />
     </div>
   );
 };

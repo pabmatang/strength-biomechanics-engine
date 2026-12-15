@@ -22,6 +22,7 @@ import {
 } from '../utils/videoCompressor';
 import { MAX_ANALYSIS_CLIP_SECONDS, MAX_TRIM_SECONDS, ANALYSIS_VIEW_TABS } from '../components/VideoPoseAnalysisModal';
 import { FloatingVideoAnalysisPill, type BackgroundVideoAnalysisJob } from '../context/VideoAnalysisQueueContext';
+import { AlignmentInspectModal } from '../components/AlignmentInspectModal';
 
 describe('60s Sliding-Window Video Trimmer', () => {
   it('sets MAX_TRIM_SECONDS and MAX_ANALYSIS_CLIP_SECONDS to 60s so 47s clips are not truncated', () => {
@@ -270,5 +271,46 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(modalSrc).not.toContain('if (!canvas || !video) return;');
     expect(modalSrc).toContain('seekToRelative(rep.start_sec ?? rep.start_time ?? rep.valley_sec ?? 0);');
     expect(clampPlayerTimeToTrim(10 + 18.4, 10, 45, true)).toBeCloseTo(28.4, 2);
+    expect(modalSrc).toContain('moment_arm_applicable !== false');
+  });
+
+  it('renders AlignmentInspectModal with precision SVG arcs, vertical shin reference in Hip Thrust, and timestamp jump', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: {
+          id: 'contraction',
+          title: '2. Bloqueo',
+          phase_label: 'Bloqueo',
+          frame_idx: 45,
+          timestamp_sec: 10.5,
+          snapshot_b64: 'ZmFrZQ==',
+          status: 'optimal',
+          metrics: { hip_deg: 175, knee_deg: 90 },
+          clinical_note: 'Tibia vertical en bloqueo (~90°).',
+          joint_overlay: {
+            shoulder: [320, 480],
+            hip: [480, 520],
+            knee: [650, 560],
+            ankle: [660, 840],
+          },
+          angle_arcs: [
+            { id: 'hip', label: 'Cadera', degrees: 175, a: 'shoulder', vertex: 'hip', b: 'knee', color: '#F59E0B' },
+            { id: 'knee', label: 'Rodilla', degrees: 90, a: 'hip', vertex: 'knee', b: 'ankle', color: '#38BDF8' },
+          ],
+        },
+        cardTitle: '2. Bloqueo',
+        exerciseType: 'hip_thrust',
+        cameraPlane: 'lateral',
+        isHipThrust: true,
+        onClose: () => {},
+        onJumpToTimestamp: () => {},
+      })
+    );
+    expect(html).toContain('alignment-inspect-modal');
+    expect(html).toContain('<svg viewBox="0 0 1000 1000"');
+    expect(html).toContain('175°');
+    expect(html).toContain('90°');
+    expect(html).toContain('Ver ángulos: ON');
+    expect(html).toContain('Ir a este instante en el vídeo (10.5s)');
   });
 });

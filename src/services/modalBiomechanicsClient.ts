@@ -311,6 +311,16 @@ export interface AlignmentFrameOverlay {
   label?: string;
 }
 
+export interface AlignmentAngleArc {
+  id: string;
+  label: string;
+  degrees: number;
+  a: string;
+  vertex: string;
+  b: string;
+  color: string;
+}
+
 export interface AlignmentFrame {
   id: 'stretch' | 'contraction' | string;
   label?: string;
@@ -320,6 +330,8 @@ export interface AlignmentFrame {
   timestamp_sec: number;
   snapshot_b64?: string | null;
   joints?: Record<string, [number, number]>;
+  joint_overlay?: Record<string, [number, number]>;
+  angle_arcs?: AlignmentAngleArc[];
   status: 'optimal' | 'caution' | 'risk' | string;
   metrics?: Record<string, number>;
   angles?: Record<string, number>;
@@ -378,6 +390,7 @@ export interface BiomechanicsAnalysisResponse {
   joints_stretch?: Record<string, [number, number]>;
   joints_peak?: Record<string, [number, number]>;
   alignment_frames?: AlignmentFrame[];
+  moment_arm_applicable?: boolean;
   analysis_quality?: 'ok' | 'partial' | 'insufficient' | string;
   quality_reason?: string | null;
   person_present_ratio?: number;

@@ -1621,10 +1621,9 @@ def test_realistic_hip_thrust_lateral_5_cycles_paused_occluded_shoulders():
     assert res["analysis_quality"] == "ok"
     assert res["total_reps"] == 5, f"Expected 5 reps, got {res['total_reps']}"
     af = res["alignment_frames"]
-    rad = res["radiography"]
-    assert len(af) == 2 and rad is not None
-    assert rad["stretch_timestamp_sec"] == af[0]["timestamp_sec"]
-    assert rad["peak_timestamp_sec"] == af[1]["timestamp_sec"]
+    assert len(af) == 2
+    assert res["moment_arm_applicable"] is False
+    assert res["radiography"] is None
 
 
 def test_single_rep_with_person_present_returns_partial_quality_with_snapshots():
@@ -2316,10 +2315,9 @@ def test_realistic_hip_thrust_lateral_5_cycles_paused_occluded_shoulders():
     assert res["analysis_quality"] == "ok"
     assert res["total_reps"] == 5, f"Expected 5 reps, got {res['total_reps']}"
     af = res["alignment_frames"]
-    rad = res["radiography"]
-    assert len(af) == 2 and rad is not None
-    assert rad["stretch_timestamp_sec"] == af[0]["timestamp_sec"]
-    assert rad["peak_timestamp_sec"] == af[1]["timestamp_sec"]
+    assert len(af) == 2
+    assert res["moment_arm_applicable"] is False
+    assert res["radiography"] is None
 
 
 def test_single_rep_with_person_present_returns_partial_quality_with_snapshots():

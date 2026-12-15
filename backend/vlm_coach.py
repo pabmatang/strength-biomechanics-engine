@@ -84,6 +84,7 @@ class TechniqueCueSchema(BaseModel):
 class TechniqueAuditSchema(BaseModel):
     detected_equipment: str = "libre"
     knee_angle_bottom: Optional[int] = Field(default=None, ge=105, le=180)
+    knee_angle_lockout: Optional[int] = Field(default=None, ge=40, le=180)
     stretch_alignment: FrameAlignmentEvalSchema
     peak_alignment: FrameAlignmentEvalSchema
     stretch_lever: FrameLeverAnchorsSchema
@@ -103,14 +104,24 @@ def compute_sampling_window(
     repetitions_summary: List[Dict[str, Any]],
     timestamps: List[float],
     n_frames: int,
+    custom_window_frames: Optional[Tuple[int, int]] = None,
 ) -> List[int]:
     """
     Pick 12 equidistant frame indices:
-      - If >= 1 rep detected: median rep expanded +-0.6s (clamped to clip bounds).
-      - If 0 reps detected: central [15%, 90%] of the clip.
+      - If custom_window_frames is given: span strictly [lo, hi].
+      - Else if >= 1 rep detected: median rep expanded +-0.6s (clamped to clip bounds).
+      - Else if 0 reps detected: central [15%, 90%] of the clip.
     """
     if n_frames <= 0:
         return [0] * 12
+
+    if custom_window_frames is not None:
+        start_idx = max(0, min(n_frames - 1, int(custom_window_frames[0])))
+        end_idx = max(start_idx, min(n_frames - 1, int(custom_window_frames[1])))
+        if end_idx == start_idx:
+            return [start_idx] * 12
+        idxs = np.linspace(start_idx, end_idx, 12)
+        return [max(0, min(n_frames - 1, int(round(x)))) for x in idxs]
 
     t0 = float(timestamps[0]) if timestamps else 0.0
     clip_dur = max(0.0, float(timestamps[-1] - t0)) if len(timestamps) > 1 else 0.0
@@ -333,6 +344,7 @@ def select_keyframes_vlm(
     expected_duration_s: Optional[float] = None,
     timeout_s: float = 15.0,
     client: Any = None,
+    custom_window_frames: Optional[Tuple[int, int]] = None,
 ) -> Tuple[KeyframeSelectionSchema, int, int, float, float]:
     """
     Returns (selection_schema, stretch_frame_idx, peak_frame_idx, stretch_ts_sec, peak_ts_sec).
@@ -345,8 +357,25 @@ def select_keyframes_vlm(
         max(0.0, float(timestamps[-1] - t0)) if len(timestamps) > 1 else 0.0
     )
 
-    tile_frame_idxs = compute_sampling_window(repetitions_summary, timestamps, n_frames)
+    tile_frame_idxs = compute_sampling_window(
+        repetitions_summary,
+        timestamps,
+        n_frames,
+        custom_window_frames=custom_window_frames,
+    )
     sheet_bytes = build_contact_sheet_4x3(frames_rgb, tile_frame_idxs, timestamps, target_width=1024, jpeg_quality=80)
+
+    is_ht_kf = any(k in f"{exercise_name} {exercise_family}".lower() for k in ("hip_thrust", "hip thrust", "glute_bridge", "puente"))
+    stretch_desc = (
+        "Fotograma donde los GLÚTEOS Y LA CADERA están en su punto MÁS BAJO cerca del suelo y el torso está claramente inclinado hacia arriba (flexión máxima de cadera)."
+        if is_ht_kf
+        else "elige el fotograma de MÁXIMA ELONGACIÓN / PUNTO MÁS BAJO (ej. torso más inclinado en RDL/peso muerto, codos más flexionados abajo en press/sentadilla, brazos más estirados en remos/jalones)."
+    )
+    peak_desc = (
+        "Fotograma donde la CADERA está en su punto MÁS ALTO formando una mesa horizontal recta entre hombros, pelvis y rodillas (extensión completa de cadera)."
+        if is_ht_kf
+        else "elige el fotograma de MÁXIMA CONTRACCIÓN / BLOQUEO (ej. erguido de pie en RDL/sentadilla, brazos extendidos arriba en press, codo más retraído en remos)."
+    )
 
     prompt = (
         f"Eres un especialista en biomecánica deportiva analizando una rejilla 4x3 de 12 fotogramas (#0 a #11).\n"
@@ -354,8 +383,8 @@ def select_keyframes_vlm(
         "Instrucciones:\n"
         "1. scene_valid = false SOLO si NO hay ninguna persona entrenando en la escena (ej. banco vacío).\n"
         "   Si hay persona entrenando (aunque haya discos tapando cadera/rodilla, ropa ancha o piernas cortadas), scene_valid = true.\n"
-        "2. stretch_tile_idx (0..11): elige el fotograma de MÁXIMA ELONGACIÓN / PUNTO MÁS BAJO (ej. torso más inclinado en RDL/peso muerto, codos más flexionados abajo en press/sentadilla, brazos más estirados en remos/jalones).\n"
-        "3. peak_tile_idx (0..11): elige el fotograma de MÁXIMA CONTRACCIÓN / BLOQUEO (ej. erguido de pie en RDL/sentadilla, brazos extendidos arriba en press, codo más retraído en remos).\n"
+        f"2. stretch_tile_idx (0..11): {stretch_desc}\n"
+        f"3. peak_tile_idx (0..11): {peak_desc}\n"
         "4. stretch_tile_idx y peak_tile_idx DEBEN ser distintos cuando scene_valid es true.\n"
         "5. camera_view: clasifica el plano real entre 'lateral', 'oblique', 'frontal', 'rear_oblique'."
     )
@@ -415,6 +444,14 @@ REGLAS OBLIGATORIAS:
      * El texto de limiting_factor_reason debe ser 100% coherente con el primary_muscle elegido (nunca titules Isquiosurales y pongas como explicación fatiga de agarre o erectores espinales).
      * Sinergistas reales: Erectores Espinales, Trapecio, Dorsal Ancho, Antebrazos / Agarre (y el músculo secundario entre Glúteo Mayor / Isquiosurales).
      * En Imagen 2 (Bloqueo de pie erguido): marca peak_lever.tension_minimal = true (la carga cae alineada sobre el eje) en vez de inventar repartos tipo 66%/34%.
+   - HIP THRUST / PUENTE DE GLÚTEO (hip_thrust, glute_bridge):
+     * El factor limitante principal es SIEMPRE primary_muscle = "Glúteo Mayor".
+     * limiting_factor_reason = "Pico de tensión en extensión completa de cadera (bloqueo superior), donde el fémur queda horizontal y la resistencia alcanza su máximo brazo de palanca." (NUNCA menciones "posición inferior").
+     * NUNCA marques peak_lever.tension_minimal = true en hip_thrust (en el bloqueo superior es donde hay MÁXIMA tensión). Reserva tension_minimal=true SOLO para bloqueos verticales de pie (RDL, peso muerto, sentadilla).
+     * Evalúa knee_angle_lockout (obligatorio, también en peak_alignment.knee_angle) en Imagen 2 (Bloqueo):
+       - 85°-95° (tibia vertical): peak_alignment.status = "optimal", sinergistas Isquiosurales (+0.30) y Cuádriceps (+0.30).
+       - < 85° (pies demasiado atrás): peak_alignment.status = "caution", sinergista Cuádriceps (+0.50) sobre Isquiosurales (+0.20), indica adelantar pies ~5-8 cm.
+       - > 95° (pies demasiado adelantados): peak_alignment.status = "caution", sinergista Isquiosurales (+0.50) sobre Cuádriceps (+0.20), indica acercar talones ~5-8 cm.
    - EMPUJES (bench_press, incline_press, chest_press_machine, shoulder_press):
      * Si el agarre es estrecho o los antebrazos se inclinan hacia dentro, marca stretch_alignment.narrow_grip_detected = true, stretch_alignment.status = "caution", explícalo en clinical_note y desplaza parte del estímulo en moment_arm_split hacia Tríceps Braquial.
    - REMOS CON APOYO DE PECHO (t_bar_row, seated_row, row_machine):
@@ -559,7 +596,61 @@ def analyze_technique_vlm(
 
     ex_id_l = f"{context.get('exercise_type', '')} {context.get('exercise_name', '')}".lower()
     synergists_list = list(parsed.synergists)
-    if any(k in ex_id_l for k in ("romanian_deadlift", "deadlift", "peso muerto")):
+    is_hip_thrust_vlm = any(k in ex_id_l for k in ("hip_thrust", "hip thrust", "glute_bridge", "puente"))
+    if is_hip_thrust_vlm:
+        prim_muscle = "Glúteo Mayor"
+        lim_reason = (
+            "Pico de tensión en extensión completa de cadera (bloqueo superior), donde el fémur queda "
+            "horizontal y la resistencia alcanza su máximo brazo de palanca."
+        )
+        kn_lock = _sanitize_angle(parsed.knee_angle_lockout) or peak_san.knee_angle
+        if kn_lock is not None:
+            kn_lock = max(40, min(180, kn_lock))
+            if 85 <= kn_lock <= 95:
+                peak_san = peak_san.model_copy(
+                    update={
+                        "knee_angle": kn_lock,
+                        "status": "optimal",
+                        "clinical_note": (
+                            f"Tibia vertical en bloqueo (~{kn_lock}°): máximo aislamiento y pico de tensión en Glúteo Mayor."
+                        ),
+                    }
+                )
+                synergists_list = [
+                    SynergistItemSchema(muscle_name="Isquiosurales (Femoral)", effective_set_credit=0.30),
+                    SynergistItemSchema(muscle_name="Cuádriceps", effective_set_credit=0.30),
+                ]
+            elif kn_lock < 85:
+                peak_san = peak_san.model_copy(
+                    update={
+                        "knee_angle": kn_lock,
+                        "status": "caution",
+                        "clinical_note": (
+                            f"Rodillas cerradas ({kn_lock}° < 90°): los pies muy atrás desplazan mayor demanda al Cuádriceps. "
+                            "Adelanta los pies ~5–8 cm para buscar tibia vertical."
+                        ),
+                    }
+                )
+                synergists_list = [
+                    SynergistItemSchema(muscle_name="Cuádriceps", effective_set_credit=0.50),
+                    SynergistItemSchema(muscle_name="Isquiosurales (Femoral)", effective_set_credit=0.20),
+                ]
+            else:
+                peak_san = peak_san.model_copy(
+                    update={
+                        "knee_angle": kn_lock,
+                        "status": "caution",
+                        "clinical_note": (
+                            f"Rodillas abiertas ({kn_lock}° > 90°): los pies adelantados incrementan la participación de "
+                            "Isquiosurales (Femoral). Acerca los talones ~5–8 cm hacia ti para focalizar el Glúteo."
+                        ),
+                    }
+                )
+                synergists_list = [
+                    SynergistItemSchema(muscle_name="Isquiosurales (Femoral)", effective_set_credit=0.50),
+                    SynergistItemSchema(muscle_name="Cuádriceps", effective_set_credit=0.20),
+                ]
+    elif any(k in ex_id_l for k in ("romanian_deadlift", "deadlift", "peso muerto")):
         kn_s = _sanitize_angle(parsed.knee_angle_bottom) or stretch_san.knee_angle
         if kn_s is not None:
             kn_s = max(105, min(180, kn_s))
@@ -588,6 +679,8 @@ def analyze_technique_vlm(
     )
     stretch_lever_norm = _normalize_lower_body_lever(parsed.stretch_lever, is_lower_hinge)
     peak_lever_norm = _normalize_lower_body_lever(parsed.peak_lever, is_lower_hinge)
+    if is_hip_thrust_vlm and peak_lever_norm.tension_minimal:
+        peak_lever_norm = peak_lever_norm.model_copy(update={"tension_minimal": False})
 
     cleaned_syns = _dedupe_synergists(prim_muscle, synergists_list)
     return parsed.model_copy(
