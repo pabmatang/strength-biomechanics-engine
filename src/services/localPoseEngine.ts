@@ -29,6 +29,7 @@ const DEFAULT_POSE_MODEL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
 let cachedLandmarker: { instance: any; delegate: 'GPU' | 'CPU' } | null = null;
+let lastMonotonicVideoTsMs = 0;
 
 async function getPoseLandmarker(): Promise<{ instance: any; delegate: 'GPU' | 'CPU' }> {
   if (cachedLandmarker) return cachedLandmarker;
@@ -175,7 +176,8 @@ export async function runLocalPoseExtraction(options: LocalPoseRunOptions): Prom
     await seekVideoElement(video, tSec);
     ctx.drawImage(video, 0, 0, cw, ch);
 
-    const tsMs = Math.max(1, Math.round((tSec - effStart) * 1000) + i);
+    const tsMs = lastMonotonicVideoTsMs + Math.max(33, Math.round(1000 / Math.max(1, targetFps)));
+    lastMonotonicVideoTsMs = tsMs;
     const res = landmarker.detectForVideo(canvas, tsMs);
     const lms = res?.landmarks?.[0];
 
