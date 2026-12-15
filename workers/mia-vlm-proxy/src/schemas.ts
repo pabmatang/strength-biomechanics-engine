@@ -6,11 +6,21 @@ export const AnchorPointSchema = z.object({
 });
 
 export const KeyframeSelectionSchema = z.object({
-  scene_valid: z.boolean(),
+  scene_valid: z.preprocess((v) => (typeof v === 'string' ? v.toLowerCase() !== 'false' : Boolean(v)), z.boolean()),
   invalid_reason: z.string().nullable().optional().default(null),
-  stretch_tile_idx: z.number().int().min(0).max(11),
-  peak_tile_idx: z.number().int().min(0).max(11),
-  camera_view: z.enum(['lateral', 'oblique', 'frontal', 'rear_oblique']).default('lateral'),
+  stretch_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
+  peak_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
+  camera_view: z
+    .string()
+    .optional()
+    .default('lateral')
+    .transform((val): 'lateral' | 'oblique' | 'frontal' | 'rear_oblique' => {
+      const s = val.toLowerCase();
+      if (s.includes('rear') || s.includes('back') || s.includes('tras')) return 'rear_oblique';
+      if (s.includes('front')) return 'frontal';
+      if (s.includes('obliq') || s.includes('diag') || s.includes('3/4')) return 'oblique';
+      return 'lateral';
+    }),
 });
 
 export type KeyframeSelection = z.infer<typeof KeyframeSelectionSchema>;

@@ -452,8 +452,20 @@ export function computeLocalKinematicsAndVbt(
     rawSignal = frames.map((f) => -(f.joints.wrist.y - f.joints.shoulder.y));
   }
 
-  const smoothed = smoothSignal1d(rawSignal, fps, personPresent);
-  const { reps } = detectRepsSchmittTrigger(smoothed, timestamps, fps, personPresent);
+  let smoothed = smoothSignal1d(rawSignal, fps, personPresent);
+  let { reps } = detectRepsSchmittTrigger(smoothed, timestamps, fps, personPresent);
+
+  // Horizontal seated presses (e.g. Hammer Strength Bench Press) move forward rather than vertically;
+  // fall back to elbow extension angle when vertical wrist-shoulder signal finds < 2 reps.
+  if (family === 'push' && reps.length < 2) {
+    const elbowSig = elbowAngles.map((deg) => deg / 180.0);
+    const elbowSmoothed = smoothSignal1d(elbowSig, fps, personPresent);
+    const elbowRes = detectRepsSchmittTrigger(elbowSmoothed, timestamps, fps, personPresent);
+    if (elbowRes.reps.length > reps.length) {
+      smoothed = elbowSmoothed;
+      reps = elbowRes.reps;
+    }
+  }
 
   if (reps.length === 0) {
     const rirInfo = mapVelocityLossToRir(0);

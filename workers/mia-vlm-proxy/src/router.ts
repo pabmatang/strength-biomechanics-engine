@@ -28,7 +28,7 @@ interface ProviderSpec {
   invoke: (signal: AbortSignal) => Promise<{ rawText: string; status?: number }>;
 }
 
-const REQUEST_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 25_000;
 
 export function extractJsonFromText(rawText: string): unknown {
   const trimmed = (rawText || '').trim();
@@ -40,13 +40,22 @@ export function extractJsonFromText(rawText: string): unknown {
   const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
   const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
 
+  const tryParse = (s: string) => {
+    try {
+      return JSON.parse(s);
+    } catch {
+      const cleaned = s.replace(/,\s*([}\]])/g, '$1');
+      return JSON.parse(cleaned);
+    }
+  };
+
   try {
-    return JSON.parse(candidate);
+    return tryParse(candidate);
   } catch {
     const firstBrace = candidate.indexOf('{');
     const lastBrace = candidate.lastIndexOf('}');
     if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+      return tryParse(candidate.slice(firstBrace, lastBrace + 1));
     }
     throw new Error('Invalid JSON payload from VLM');
   }
@@ -181,6 +190,7 @@ async function callCloudflareWorkersAi(
     ],
     max_tokens: 1800,
     temperature: 0.1,
+    response_format: { type: 'json_object' },
   };
 
   const out = (await ai.run(model, payload)) as {
