@@ -96,20 +96,21 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
       >
         {/* Left: Large Photo + Precision SVG Angle Overlay */}
         <div className="relative flex-1 bg-black flex items-center justify-center min-h-[280px] sm:min-h-[380px] overflow-hidden">
-          {frame.snapshot_b64 && (
-            <img
-              src={`data:image/jpeg;base64,${frame.snapshot_b64}`}
-              alt={cardTitle}
-              className="w-full h-full max-h-[65vh] object-contain"
-            />
-          )}
+          <div className="relative inline-block max-w-full max-h-[65vh]">
+            {frame.snapshot_b64 && (
+              <img
+                src={`data:image/jpeg;base64,${frame.snapshot_b64}`}
+                alt={cardTitle}
+                className="block max-h-[65vh] w-auto max-w-full object-contain"
+              />
+            )}
 
-          {showAngles && Object.keys(overlay).length > 0 && (
-            <svg
-              viewBox="0 0 1000 1000"
-              preserveAspectRatio="xMidYMid meet"
-              className="absolute inset-0 w-full h-full pointer-events-none"
-            >
+            {showAngles && Object.keys(overlay).length > 0 && (
+              <svg
+                viewBox="0 0 1000 1000"
+                preserveAspectRatio="none"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              >
               {/* Hip Thrust vertical shin reference line from ankle */}
               {isHipThrust && anklePt && (
                 <line
@@ -199,8 +200,9 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                   strokeWidth={2}
                 />
               ))}
-            </svg>
-          )}
+              </svg>
+            )}
+          </div>
 
           {/* Top-left overlay toggle */}
           <button
@@ -245,7 +247,9 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                       mVal !== null &&
                       mVal !== undefined &&
                       !Number.isNaN(Number(mVal)) &&
-                      shouldDisplayAlignmentMetric(mKey, exerciseType, cameraPlane)
+                      (mKey === 'elbow' ||
+                        mKey === 'elbow_deg' ||
+                        shouldDisplayAlignmentMetric(mKey, exerciseType, cameraPlane))
                   )
                   .map(([mKey, mVal]) => {
                     const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
@@ -262,6 +266,25 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                   })}
               </div>
             )}
+
+            <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between text-[11px]">
+              <span className="text-slate-400 font-medium">Alineación articular</span>
+              <span
+                className={`font-bold ${
+                  frame.status === 'risk'
+                    ? 'text-rose-300'
+                    : frame.status === 'caution'
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
+                }`}
+              >
+                {frame.status === 'risk'
+                  ? 'Desalineación detectada · Corregir'
+                  : frame.status === 'caution'
+                  ? 'Alineación mejorable'
+                  : 'Bien alineado'}
+              </span>
+            </div>
 
             <div className="p-3 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1.5">
               <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">

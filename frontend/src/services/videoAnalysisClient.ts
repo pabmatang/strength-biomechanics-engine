@@ -7,6 +7,7 @@
 
 import {
   analyzeVideoWithModal,
+  type AlignmentAngleArc,
   type AlignmentFrame,
   type BiomechanicsAnalysisResponse,
   type BiomechanicsFrame,
@@ -16,6 +17,7 @@ import {
   type SynergistMuscle,
 } from './modalBiomechanicsClient';
 import {
+  computeAngleDeg,
   computeLocalKinematicsAndVbt,
   resolveExerciseFamily,
   type PoseLandmarkFrame,
@@ -157,6 +159,85 @@ export function extractJointOverlayFromFrame(
   return out;
 }
 
+export function extractJointOverlay1000FromFrame(
+  frame: PoseLandmarkFrame | undefined
+): Record<string, [number, number]> {
+  if (!frame) return {};
+  const j = frame.joints;
+  const out: Record<string, [number, number]> = {};
+  const keys = ['shoulder', 'elbow', 'wrist', 'hip', 'knee', 'ankle'] as const;
+  for (const k of keys) {
+    const pt = j[k];
+    if (pt && pt.score >= 0.3) {
+      out[k] = [clamp1000(pt.x * 1000), clamp1000(pt.y * 1000)];
+    }
+  }
+  return out;
+}
+
+function buildFrameAnglesAndArcs(
+  frame: PoseLandmarkFrame | undefined,
+  overlay1000: Record<string, [number, number]>,
+  vlmAlign: TechniqueAuditApiResponse['data']['stretch_alignment'] | undefined,
+  isUpperBody: boolean
+): {
+  angles: Record<string, number>;
+  arcs: AlignmentAngleArc[];
+} {
+  const angles: Record<string, number> = {};
+  const arcs: AlignmentAngleArc[] = [];
+
+  const mpElbow = frame ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.elbow, frame.joints.wrist)) : null;
+  const mpHip = frame ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.hip, frame.joints.knee)) : null;
+  const mpKnee = frame ? Math.round(computeAngleDeg(frame.joints.hip, frame.joints.knee, frame.joints.ankle)) : null;
+
+  const elbowDeg = vlmAlign?.elbow_angle ?? (overlay1000.shoulder && overlay1000.elbow && overlay1000.wrist ? mpElbow : null);
+  const hipDeg = vlmAlign?.hip_angle ?? (overlay1000.shoulder && overlay1000.hip && overlay1000.knee ? mpHip : null);
+  const kneeDeg = vlmAlign?.knee_angle ?? (overlay1000.hip && overlay1000.knee && overlay1000.ankle ? mpKnee : null);
+  const shAbdDeg = vlmAlign?.shoulder_abduction ?? null;
+
+  if (elbowDeg !== null) angles.elbow = elbowDeg;
+  if (shAbdDeg !== null) angles.shoulder_abduction = shAbdDeg;
+  if (!isUpperBody && hipDeg !== null) angles.hip = hipDeg;
+  if (!isUpperBody && kneeDeg !== null) angles.knee = kneeDeg;
+
+  if (elbowDeg !== null && overlay1000.shoulder && overlay1000.elbow && overlay1000.wrist) {
+    arcs.push({
+      id: 'elbow',
+      label: 'Codo',
+      degrees: elbowDeg,
+      a: 'shoulder',
+      vertex: 'elbow',
+      b: 'wrist',
+      color: '#38BDF8',
+    });
+  }
+  if (!isUpperBody && hipDeg !== null && overlay1000.shoulder && overlay1000.hip && overlay1000.knee) {
+    arcs.push({
+      id: 'hip',
+      label: 'Cadera',
+      degrees: hipDeg,
+      a: 'shoulder',
+      vertex: 'hip',
+      b: 'knee',
+      color: '#F59E0B',
+    });
+  }
+  if (!isUpperBody && kneeDeg !== null && overlay1000.hip && overlay1000.knee && overlay1000.ankle) {
+    arcs.push({
+      id: 'knee',
+      label: 'Rodilla',
+      degrees: kneeDeg,
+      a: 'hip',
+      vertex: 'knee',
+      b: 'ankle',
+      color: '#34D399',
+    });
+  }
+
+  return { angles, arcs };
+}
+
 function findClosestFrameIdx(timestamps: number[], targetRelSec: number): number {
   if (timestamps.length === 0) return 0;
   const t0 = timestamps[0];
@@ -193,15 +274,15 @@ export function applyLeverGeometricGuards(
   let loadPoint = clonePt(lever.load_point) || { x: 500, y: 500 };
   let hipJoint = clonePt(lever.hip_joint);
   let kneeJoint = clonePt(lever.knee_joint);
-  const shoulderJoint = clonePt(lever.shoulder_joint);
+  let shoulderJoint = clonePt(lever.shoulder_joint);
   const ankleJoint = clonePt(lever.ankle_joint);
-  const elbowJoint = clonePt(lever.elbow_joint);
+  let elbowJoint = clonePt(lever.elbow_joint);
 
   // Guard 1: Prioritize MediaPipe wrist.x for load_point.x when wrist is clearly visible
   if (
     mpJoints?.wrist &&
     mpJoints.wrist.score >= 0.5 &&
-    (exerciseFamily === 'hip_hinge' || exerciseFamily === 'squat' || exerciseFamily === 'push')
+    (exerciseFamily === 'hip_hinge' || exerciseFamily === 'squat' || exerciseFamily === 'push' || exerciseFamily === 'pull')
   ) {
     const mpWristX = clamp1000(mpJoints.wrist.x * 1000);
     if (Math.abs(loadPoint.x - mpWristX) > 120) {
@@ -221,29 +302,51 @@ export function applyLeverGeometricGuards(
     }
   }
 
-  // Guard 3: In RDL stretch (bottom), hip horizontal distance from load line must exceed knee distance
+  // Guard 2b: Anchor upper-body shoulder/elbow to MediaPipe when VLM omitted or drifted
+  const isUpper = exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
+  if (isUpper && mpJoints) {
+    if (!shoulderJoint && mpJoints.shoulder.score >= 0.45) {
+      shoulderJoint = { x: clamp1000(mpJoints.shoulder.x * 1000), y: clamp1000(mpJoints.shoulder.y * 1000) };
+    }
+    if (!elbowJoint && mpJoints.elbow.score >= 0.45) {
+      elbowJoint = { x: clamp1000(mpJoints.elbow.x * 1000), y: clamp1000(mpJoints.elbow.y * 1000) };
+    }
+  }
+
+  // Guard 3: Compute deterministic moment-arm split from guarded horizontal distances
   let primaryPct = lever.moment_arm_split?.[0]?.pct ?? 68;
   let secondaryPct = lever.moment_arm_split?.[1]?.pct ?? 32;
 
-  if (isStretch && exerciseFamily === 'hip_hinge' && hipJoint && kneeJoint) {
-    const dHip = Math.abs(hipJoint.x - loadPoint.x);
+  if ((exerciseFamily === 'hip_hinge' || exerciseFamily === 'squat') && hipJoint && kneeJoint) {
+    let dHip = Math.abs(hipJoint.x - loadPoint.x);
     const dKnee = Math.abs(kneeJoint.x - loadPoint.x);
-    if (dHip <= dKnee) {
+    if (isStretch && exerciseFamily === 'hip_hinge' && dHip <= dKnee) {
       if (mpJoints?.hip && mpJoints.hip.score >= 0.35) {
         const mpHipX = clamp1000(mpJoints.hip.x * 1000);
         if (Math.abs(mpHipX - loadPoint.x) > dKnee) {
           hipJoint = { x: mpHipX, y: hipJoint.y };
+          dHip = Math.abs(hipJoint.x - loadPoint.x);
         }
       }
-      const recomputedDHip = Math.abs(hipJoint.x - loadPoint.x);
-      if (recomputedDHip <= dKnee) {
-        // Reflect physical reality: hip lever dominates RDL stretch
+    }
+    const eps = 35;
+    if (exerciseFamily === 'squat') {
+      primaryPct = Math.round(((dKnee + eps) / (dHip + dKnee + 2 * eps)) * 100);
+      secondaryPct = 100 - primaryPct;
+    } else {
+      primaryPct = Math.round(((dHip + eps) / (dHip + dKnee + 2 * eps)) * 100);
+      secondaryPct = 100 - primaryPct;
+      if (isStretch && dHip <= dKnee) {
         primaryPct = Math.max(primaryPct, 65);
         secondaryPct = 100 - primaryPct;
       }
-    } else if (!lever.moment_arm_split?.length) {
+    }
+  } else if (isUpper && shoulderJoint && elbowJoint) {
+    const dSh = Math.abs(shoulderJoint.x - loadPoint.x);
+    const dEl = Math.abs(elbowJoint.x - loadPoint.x);
+    if (dSh + dEl > 20) {
       const eps = 35;
-      primaryPct = Math.round(((dHip + eps) / (dHip + dKnee + 2 * eps)) * 100);
+      primaryPct = Math.round(((dSh + eps) / (dSh + dEl + 2 * eps)) * 100);
       secondaryPct = 100 - primaryPct;
     }
   }
@@ -522,6 +625,21 @@ export async function runHybridVideoAnalysis(
     // 6. Build BiomechanicsAnalysisResponse matching UI contract
     const stretchJointOverlay = extractJointOverlayFromFrame(frames[stretchIdx]);
     const peakJointOverlay = extractJointOverlayFromFrame(frames[peakIdx]);
+    const stretchOverlay1000 = extractJointOverlay1000FromFrame(frames[stretchIdx]);
+    const peakOverlay1000 = extractJointOverlay1000FromFrame(frames[peakIdx]);
+
+    const stretchAnglesArcs = buildFrameAnglesAndArcs(
+      frames[stretchIdx],
+      stretchOverlay1000,
+      techniqueResult?.stretch_alignment,
+      isUpperBody
+    );
+    const peakAnglesArcs = buildFrameAnglesAndArcs(
+      frames[peakIdx],
+      peakOverlay1000,
+      techniqueResult?.peak_alignment,
+      isUpperBody
+    );
 
     const stretchLeverResult = techniqueResult?.stretch_lever
       ? applyLeverGeometricGuards(
@@ -570,19 +688,10 @@ export async function runHybridVideoAnalysis(
         timestamp_sec: Number(stretchTimeSec.toFixed(2)),
         snapshot_b64: stretchHdB64,
         joints: stretchJointOverlay,
-        joint_overlay: stretchJointOverlay,
+        joint_overlay: stretchOverlay1000,
+        angle_arcs: stretchAnglesArcs.arcs,
         status: techniqueResult?.stretch_alignment.status || 'optimal',
-        angles: {
-          ...(techniqueResult?.stretch_alignment.hip_angle != null
-            ? { hip: techniqueResult.stretch_alignment.hip_angle }
-            : {}),
-          ...(techniqueResult?.stretch_alignment.knee_angle != null
-            ? { knee: techniqueResult.stretch_alignment.knee_angle }
-            : {}),
-          ...(techniqueResult?.stretch_alignment.elbow_angle != null
-            ? { elbow: techniqueResult.stretch_alignment.elbow_angle }
-            : {}),
-        },
+        angles: stretchAnglesArcs.angles,
         clinical_note:
           techniqueResult?.stretch_alignment.clinical_note ||
           'Posición de máximo estiramiento registrada.',
@@ -595,19 +704,10 @@ export async function runHybridVideoAnalysis(
         timestamp_sec: Number(peakTimeSec.toFixed(2)),
         snapshot_b64: peakHdB64,
         joints: peakJointOverlay,
-        joint_overlay: peakJointOverlay,
+        joint_overlay: peakOverlay1000,
+        angle_arcs: peakAnglesArcs.arcs,
         status: techniqueResult?.peak_alignment.status || 'optimal',
-        angles: {
-          ...(techniqueResult?.peak_alignment.hip_angle != null
-            ? { hip: techniqueResult.peak_alignment.hip_angle }
-            : {}),
-          ...(techniqueResult?.peak_alignment.knee_angle != null
-            ? { knee: techniqueResult.peak_alignment.knee_angle }
-            : {}),
-          ...(techniqueResult?.peak_alignment.elbow_angle != null
-            ? { elbow: techniqueResult.peak_alignment.elbow_angle }
-            : {}),
-        },
+        angles: peakAnglesArcs.angles,
         clinical_note:
           techniqueResult?.peak_alignment.clinical_note ||
           'Posición de contracción / bloqueo registrada.',

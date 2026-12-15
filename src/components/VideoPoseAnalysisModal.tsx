@@ -532,20 +532,23 @@ function getLeverJointLabels(exerciseType?: string, isUpperBody?: boolean) {
   }
 
   // 2. Tren Superior: Tracción vs Empuje Pecho vs Empuje Hombro
-  // Nota crítica: NUNCA usar ex.includes('lat') porque colisiona con 'lateral_raise'!
-  const isPull = ex.includes('row') || ex.includes('remo') || ex.includes('pulldown') || ex.includes('jalon') || ex.includes('chin') || ex.includes('pullup') || ex.includes('t_bar') || ex.includes('gironda') || ex.includes('lat_') || ex.includes('lat ') || ex.endsWith('lat') || ex.includes('curl');
+  // Nota crítica: NUNCA usar ex.includes('lat') porque colisiona con 'lateral_raise' o 'iso-lateral'!
+  const isChestPush = ex.includes('chest') || ex.includes('incline_press') || ex.includes('bench') || ex.includes('pec_deck') || ex.includes('pectoral') || ex.includes('pecho') || ex.includes('dip') || ex.includes('fondo');
 
-  const isShoulderPush = ex.includes('shoulder') || ex.includes('lateral') || ex.includes('elevacion') || ex.includes('military') || ex.includes('overhead') || ex.includes('arnold') || ex.includes('press_militar') || ex.includes('press_hombro');
+  const isPull = !isChestPush && (ex.includes('row') || ex.includes('remo') || ex.includes('pulldown') || ex.includes('jalon') || ex.includes('chin') || ex.includes('pullup') || ex.includes('t_bar') || ex.includes('gironda') || ex.includes('lat_') || ex.includes('lat ') || ex.endsWith('lat') || ex.includes('curl'));
 
-  const isChestPush = ex.includes('chest') || ex.includes('incline_press') || ex.includes('bench_press') || ex.includes('pec_deck') || ex.includes('pecho') || (ex.includes('press') && !isShoulderPush) || ex.includes('dip') || ex.includes('fondo');
+  const isShoulderPush = !isChestPush && (ex.includes('shoulder') || ex.includes('lateral_raise') || ex.includes('elevacion') || ex.includes('military') || ex.includes('overhead') || ex.includes('arnold') || ex.includes('press_militar') || ex.includes('press_hombro'));
 
+  if (isChestPush) {
+    return { joint1: 'Pectoral/Hombro', joint2: 'Tríceps/Codo', primary: 'shoulder' };
+  }
   if (isPull) {
     return { joint1: 'Espalda/Hombro', joint2: 'Bíceps/Codo', primary: 'shoulder' };
   }
   if (isShoulderPush) {
     return { joint1: 'Deltoides/Hombro', joint2: 'Tríceps/Codo', primary: 'shoulder' };
   }
-  if (isChestPush) {
+  if (ex.includes('press')) {
     return { joint1: 'Pectoral/Hombro', joint2: 'Tríceps/Codo', primary: 'shoulder' };
   }
   return { joint1: 'Pectoral/Hombro', joint2: 'Tríceps/Codo', primary: 'shoulder' };
@@ -853,78 +856,84 @@ const SingleSnapshotCanvas: React.FC<{
           </span>
         </div>
       )}
-      <div className="relative w-full">
-        <canvas
-          ref={canvasRef}
-          onClick={handleCanvasClick}
-          className={`w-full h-auto max-h-[260px] object-contain rounded-t-2xl ${isCalibrating ? 'cursor-crosshair ring-2 ring-amber-400' : ''}`}
-        />
-        {leverAnchors && !pulleyOrigin && (
-          <svg
-            viewBox="0 0 1000 1000"
-            preserveAspectRatio="none"
-            className="absolute inset-0 w-full h-full pointer-events-none rounded-t-2xl"
-          >
-            <line
-              x1={leverAnchors.load_point.x}
-              y1={0}
-              x2={leverAnchors.load_point.x}
-              y2={1000}
-              stroke="#FACC15"
-              strokeWidth={4}
-              strokeDasharray="14 10"
-              opacity={0.9}
-            />
-            {leverAnchors.hip_joint && (
-              <>
+      <div className="w-full flex justify-center bg-black rounded-t-2xl overflow-hidden">
+        <div className="relative inline-block">
+          <canvas
+            ref={canvasRef}
+            onClick={handleCanvasClick}
+            className={`block max-h-[260px] w-auto max-w-full ${isCalibrating ? 'cursor-crosshair ring-2 ring-amber-400' : ''}`}
+          />
+          {leverAnchors && !pulleyOrigin && (() => {
+            const pt1 = isUpperBody ? (leverAnchors.shoulder_joint || leverAnchors.hip_joint) : leverAnchors.hip_joint;
+            const pt2 = isUpperBody ? (leverAnchors.elbow_joint || leverAnchors.knee_joint) : leverAnchors.knee_joint;
+            return (
+              <svg
+                viewBox="0 0 1000 1000"
+                preserveAspectRatio="none"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+              >
                 <line
-                  x1={leverAnchors.hip_joint.x}
-                  y1={leverAnchors.hip_joint.y}
+                  x1={leverAnchors.load_point.x}
+                  y1={0}
                   x2={leverAnchors.load_point.x}
-                  y2={leverAnchors.hip_joint.y}
-                  stroke="#F59E0B"
-                  strokeWidth={5}
+                  y2={1000}
+                  stroke="#FACC15"
+                  strokeWidth={4}
+                  strokeDasharray="14 10"
+                  opacity={0.9}
                 />
+                {pt1 && (
+                  <>
+                    <line
+                      x1={pt1.x}
+                      y1={pt1.y}
+                      x2={leverAnchors.load_point.x}
+                      y2={pt1.y}
+                      stroke="#F59E0B"
+                      strokeWidth={5}
+                    />
+                    <circle
+                      cx={pt1.x}
+                      cy={pt1.y}
+                      r={12}
+                      fill="#F59E0B"
+                      stroke="#FFFFFF"
+                      strokeWidth={3}
+                    />
+                  </>
+                )}
+                {pt2 && (
+                  <>
+                    <line
+                      x1={pt2.x}
+                      y1={pt2.y}
+                      x2={leverAnchors.load_point.x}
+                      y2={pt2.y}
+                      stroke="#38BDF8"
+                      strokeWidth={5}
+                    />
+                    <circle
+                      cx={pt2.x}
+                      cy={pt2.y}
+                      r={12}
+                      fill="#38BDF8"
+                      stroke="#FFFFFF"
+                      strokeWidth={3}
+                    />
+                  </>
+                )}
                 <circle
-                  cx={leverAnchors.hip_joint.x}
-                  cy={leverAnchors.hip_joint.y}
-                  r={12}
-                  fill="#F59E0B"
-                  stroke="#FFFFFF"
+                  cx={leverAnchors.load_point.x}
+                  cy={leverAnchors.load_point.y}
+                  r={11}
+                  fill="#FACC15"
+                  stroke="#0F172A"
                   strokeWidth={3}
                 />
-              </>
-            )}
-            {leverAnchors.knee_joint && (
-              <>
-                <line
-                  x1={leverAnchors.knee_joint.x}
-                  y1={leverAnchors.knee_joint.y}
-                  x2={leverAnchors.load_point.x}
-                  y2={leverAnchors.knee_joint.y}
-                  stroke="#38BDF8"
-                  strokeWidth={5}
-                />
-                <circle
-                  cx={leverAnchors.knee_joint.x}
-                  cy={leverAnchors.knee_joint.y}
-                  r={12}
-                  fill="#38BDF8"
-                  stroke="#FFFFFF"
-                  strokeWidth={3}
-                />
-              </>
-            )}
-            <circle
-              cx={leverAnchors.load_point.x}
-              cy={leverAnchors.load_point.y}
-              r={11}
-              fill="#FACC15"
-              stroke="#0F172A"
-              strokeWidth={3}
-            />
-          </svg>
-        )}
+              </svg>
+            );
+          })()}
+        </div>
       </div>
       {/* Clean Info Bar below the photo - No overlapping text on joints */}
       <div className="w-full bg-slate-950/95 px-3 py-2 border-t border-slate-800 flex items-center justify-between text-[11px]">
@@ -4667,7 +4676,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         vectorRendered={Boolean(analysisData?.radiography?.vector_rendered)}
                         loadType={activeExercise.loadType}
                         isUpperBody={isUpperBody}
-                        exerciseType={exStr}
+                        exerciseType={`${activeExercise.name || ''} ${exStr}`}
                         activeTab={activeSnapshotTab}
                         isCalibrating={isCalibratingPulley}
                         pulleyOrigin={proPulleyOrigin}
