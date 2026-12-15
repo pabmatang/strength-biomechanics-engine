@@ -194,10 +194,11 @@ async function callCloudflareWorkersAi(
   };
 
   const out = (await ai.run(model, payload)) as {
-    response?: string;
-    choices?: Array<{ message?: { content?: string } }>;
+    response?: unknown;
+    choices?: Array<{ message?: { content?: unknown } }>;
   };
-  const rawText = out?.response ?? out?.choices?.[0]?.message?.content ?? JSON.stringify(out ?? '');
+  const candidate = out?.response ?? out?.choices?.[0]?.message?.content ?? out ?? '';
+  const rawText = typeof candidate === 'string' ? candidate : JSON.stringify(candidate);
   return { rawText };
 }
 
@@ -288,6 +289,30 @@ export async function callVlmWithFallback<T>(options: {
         callGoogleAiStudio(
           env.GEMINI_API_KEY!,
           'gemini-2.5-flash-lite',
+          prompt,
+          imagesBase64,
+          signal
+        ),
+    });
+    chain.push({
+      provider: 'google_ai_studio',
+      model: 'gemini-2.5-flash',
+      invoke: (signal) =>
+        callGoogleAiStudio(
+          env.GEMINI_API_KEY!,
+          'gemini-2.5-flash',
+          prompt,
+          imagesBase64,
+          signal
+        ),
+    });
+    chain.push({
+      provider: 'google_ai_studio',
+      model: 'gemini-2.0-flash',
+      invoke: (signal) =>
+        callGoogleAiStudio(
+          env.GEMINI_API_KEY!,
+          'gemini-2.0-flash',
           prompt,
           imagesBase64,
           signal
