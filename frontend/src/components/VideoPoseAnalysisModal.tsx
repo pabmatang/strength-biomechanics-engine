@@ -561,6 +561,60 @@ interface LeverInfo {
   targetJointName: string;
 }
 
+function renderLeverSvgOverlay(leverAnchors: LeverAnchorsData, isUpperBody: boolean) {
+  const pt1 = isUpperBody ? (leverAnchors.shoulder_joint || leverAnchors.hip_joint) : leverAnchors.hip_joint;
+  const pt2 = isUpperBody ? (leverAnchors.elbow_joint || leverAnchors.knee_joint) : leverAnchors.knee_joint;
+  const lp = leverAnchors.load_point;
+  const fl = leverAnchors.force_line;
+
+  const projectOntoForceLine = (pt: { x: number; y: number }) => {
+    if (!fl) return { x: lp.x, y: pt.y };
+    const t = (pt.x - lp.x) * fl.ux + (pt.y - lp.y) * fl.uy;
+    return { x: lp.x + t * fl.ux, y: lp.y + t * fl.uy };
+  };
+
+  const lineStart = fl ? { x: lp.x - 1400 * fl.ux, y: lp.y - 1400 * fl.uy } : { x: lp.x, y: 0 };
+  const lineEnd = fl ? { x: lp.x + 1400 * fl.ux, y: lp.y + 1400 * fl.uy } : { x: lp.x, y: 1000 };
+
+  return (
+    <svg
+      viewBox="0 0 1000 1000"
+      preserveAspectRatio="none"
+      className="absolute inset-0 w-full h-full pointer-events-none"
+    >
+      <line
+        x1={lineStart.x}
+        y1={lineStart.y}
+        x2={lineEnd.x}
+        y2={lineEnd.y}
+        stroke="#FACC15"
+        strokeWidth={4}
+        strokeDasharray="14 10"
+        opacity={0.92}
+      />
+      {pt1 && (() => {
+        const proj = projectOntoForceLine(pt1);
+        return (
+          <>
+            <line x1={pt1.x} y1={pt1.y} x2={proj.x} y2={proj.y} stroke="#F59E0B" strokeWidth={5} />
+            <circle cx={pt1.x} cy={pt1.y} r={12} fill="#F59E0B" stroke="#FFFFFF" strokeWidth={3} />
+          </>
+        );
+      })()}
+      {pt2 && (() => {
+        const proj = projectOntoForceLine(pt2);
+        return (
+          <>
+            <line x1={pt2.x} y1={pt2.y} x2={proj.x} y2={proj.y} stroke="#38BDF8" strokeWidth={5} />
+            <circle cx={pt2.x} cy={pt2.y} r={12} fill="#38BDF8" stroke="#FFFFFF" strokeWidth={3} />
+          </>
+        );
+      })()}
+      <circle cx={lp.x} cy={lp.y} r={11} fill="#FACC15" stroke="#0F172A" strokeWidth={3} />
+    </svg>
+  );
+}
+
 const SingleSnapshotCanvas: React.FC<{
   title: string;
   badge: string;
@@ -579,6 +633,16 @@ const SingleSnapshotCanvas: React.FC<{
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [leverInfo, setLeverInfo] = useState<LeverInfo | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isFullscreen]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -860,81 +924,67 @@ const SingleSnapshotCanvas: React.FC<{
         <div className="relative inline-block">
           <canvas
             ref={canvasRef}
-            onClick={handleCanvasClick}
-            className={`block max-h-[260px] w-auto max-w-full ${isCalibrating ? 'cursor-crosshair ring-2 ring-amber-400' : ''}`}
+            onClick={(e) => {
+              if (isCalibrating) {
+                handleCanvasClick(e);
+              } else {
+                setIsFullscreen(true);
+              }
+            }}
+            className={`block max-h-[260px] w-auto max-w-full ${isCalibrating ? 'cursor-crosshair ring-2 ring-amber-400' : 'cursor-zoom-in'}`}
           />
-          {leverAnchors && !pulleyOrigin && (() => {
-            const pt1 = isUpperBody ? (leverAnchors.shoulder_joint || leverAnchors.hip_joint) : leverAnchors.hip_joint;
-            const pt2 = isUpperBody ? (leverAnchors.elbow_joint || leverAnchors.knee_joint) : leverAnchors.knee_joint;
-            return (
-              <svg
-                viewBox="0 0 1000 1000"
-                preserveAspectRatio="none"
-                className="absolute inset-0 w-full h-full pointer-events-none"
-              >
-                <line
-                  x1={leverAnchors.load_point.x}
-                  y1={0}
-                  x2={leverAnchors.load_point.x}
-                  y2={1000}
-                  stroke="#FACC15"
-                  strokeWidth={4}
-                  strokeDasharray="14 10"
-                  opacity={0.9}
-                />
-                {pt1 && (
-                  <>
-                    <line
-                      x1={pt1.x}
-                      y1={pt1.y}
-                      x2={leverAnchors.load_point.x}
-                      y2={pt1.y}
-                      stroke="#F59E0B"
-                      strokeWidth={5}
-                    />
-                    <circle
-                      cx={pt1.x}
-                      cy={pt1.y}
-                      r={12}
-                      fill="#F59E0B"
-                      stroke="#FFFFFF"
-                      strokeWidth={3}
-                    />
-                  </>
-                )}
-                {pt2 && (
-                  <>
-                    <line
-                      x1={pt2.x}
-                      y1={pt2.y}
-                      x2={leverAnchors.load_point.x}
-                      y2={pt2.y}
-                      stroke="#38BDF8"
-                      strokeWidth={5}
-                    />
-                    <circle
-                      cx={pt2.x}
-                      cy={pt2.y}
-                      r={12}
-                      fill="#38BDF8"
-                      stroke="#FFFFFF"
-                      strokeWidth={3}
-                    />
-                  </>
-                )}
-                <circle
-                  cx={leverAnchors.load_point.x}
-                  cy={leverAnchors.load_point.y}
-                  r={11}
-                  fill="#FACC15"
-                  stroke="#0F172A"
-                  strokeWidth={3}
-                />
-              </svg>
-            );
-          })()}
+          {!isCalibrating && (
+            <button
+              type="button"
+              onClick={() => setIsFullscreen(true)}
+              aria-label="Ampliar brazo de momento"
+              className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-black/75 hover:bg-slate-900 border border-slate-700 text-slate-200 transition"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {leverAnchors && !pulleyOrigin && renderLeverSvgOverlay(leverAnchors, isUpperBody)}
         </div>
       </div>
+
+      {isFullscreen && (
+        <div
+          className="fixed inset-0 z-[75] bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+          onClick={() => setIsFullscreen(false)}
+        >
+          <div
+            className="relative max-w-3xl w-full bg-slate-950 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-black text-white">{title}</span>
+                <span className="px-2 py-0.5 rounded-full bg-purple-950/80 border border-purple-800/80 text-purple-300 text-[10px] font-mono font-bold">
+                  {badge}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFullscreen(false)}
+                aria-label="Cerrar pantalla completa"
+                className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-center bg-black p-2">
+              <div className="relative inline-block max-h-[75vh] max-w-full">
+                <img
+                  src={b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`}
+                  alt={title}
+                  className="block max-h-[75vh] w-auto max-w-full object-contain"
+                />
+                {leverAnchors && !pulleyOrigin && renderLeverSvgOverlay(leverAnchors, isUpperBody)}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Clean Info Bar below the photo - No overlapping text on joints */}
       <div className="w-full bg-slate-950/95 px-3 py-2 border-t border-slate-800 flex items-center justify-between text-[11px]">
         <div className="flex items-center gap-1.5">
@@ -3361,7 +3411,14 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     }
 
                     console.warn('[Video Player Error]', err);
-                    setVideoCodecError(msg || 'El formato o códec del vídeo no es compatible con el navegador.');
+                    const isMovOrUnsupported =
+                      /no supported streams|DEMUXER_ERROR|MEDIA_ERR_SRC_NOT_SUPPORTED/i.test(msg) ||
+                      err?.code === 4;
+                    setVideoCodecError(
+                      isMovOrUnsupported
+                        ? 'Este archivo (.MOV o códec ProRes/HEVC de cámara) no es compatible con el navegador. Expórtalo o conviértelo a MP4 (H.264) desde tu móvil antes de analizarlo.'
+                        : msg || 'El formato o códec del vídeo no es compatible con el navegador.'
+                    );
                   }}
                   className="w-full h-full object-contain pointer-events-none"
                 />
@@ -3377,9 +3434,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
               {/* Codec / Format Error Alert */}
               {videoCodecError && (
-                <div className="absolute top-3 left-3 right-3 p-3 bg-amber-950/90 border border-amber-500/50 rounded-xl text-amber-200 text-xs flex items-center gap-2 z-20 backdrop-blur-md">
+                <div className="absolute top-3 left-3 right-3 p-3 bg-amber-950/95 border border-amber-500/60 rounded-xl text-amber-100 text-xs flex items-center gap-2 z-40 backdrop-blur-md shadow-xl">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span className="font-semibold">{videoCodecError}</span>
+                  <span className="font-semibold leading-snug">{videoCodecError}</span>
                 </div>
               )}
 

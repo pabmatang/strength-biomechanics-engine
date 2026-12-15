@@ -368,6 +368,7 @@ export interface LeverAnchorsData {
   ankle_joint?: LeverAnchorPoint | null;
   elbow_joint?: LeverAnchorPoint | null;
   tension_minimal?: boolean;
+  force_line?: { ux: number; uy: number } | null;
 }
 
 export interface BiomechanicsAnalysisResponse {

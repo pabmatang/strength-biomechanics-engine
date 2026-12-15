@@ -305,17 +305,18 @@ export function applyLeverGeometricGuards(
   // Guard 2b: Anchor upper-body shoulder/elbow to MediaPipe when VLM omitted or drifted
   const isUpper = exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
   if (isUpper && mpJoints) {
-    if (!shoulderJoint && mpJoints.shoulder.score >= 0.45) {
+    if (!shoulderJoint && mpJoints.shoulder.score >= 0.25) {
       shoulderJoint = { x: clamp1000(mpJoints.shoulder.x * 1000), y: clamp1000(mpJoints.shoulder.y * 1000) };
     }
-    if (!elbowJoint && mpJoints.elbow.score >= 0.45) {
+    if (!elbowJoint && mpJoints.elbow.score >= 0.25) {
       elbowJoint = { x: clamp1000(mpJoints.elbow.x * 1000), y: clamp1000(mpJoints.elbow.y * 1000) };
     }
   }
 
-  // Guard 3: Compute deterministic moment-arm split from guarded horizontal distances
+  // Guard 3: Compute deterministic moment-arm split from guarded distances
   let primaryPct = lever.moment_arm_split?.[0]?.pct ?? 68;
   let secondaryPct = lever.moment_arm_split?.[1]?.pct ?? 32;
+  let forceLine: { ux: number; uy: number } | null = null;
 
   if ((exerciseFamily === 'hip_hinge' || exerciseFamily === 'squat') && hipJoint && kneeJoint) {
     let dHip = Math.abs(hipJoint.x - loadPoint.x);
@@ -341,6 +342,21 @@ export function applyLeverGeometricGuards(
         secondaryPct = 100 - primaryPct;
       }
     }
+  } else if (exerciseFamily === 'pull' && shoulderJoint && elbowJoint) {
+    // Pull / Row Line of Force: handle/cable pull vector from elbow toward wrist/machine front
+    const rawDx = loadPoint.x - elbowJoint.x;
+    const rawDy = (loadPoint.y - elbowJoint.y) * 0.35;
+    const norm = Math.hypot(rawDx, rawDy);
+    const ux = norm > 10 ? rawDx / norm : (loadPoint.x <= shoulderJoint.x ? -1 : 1);
+    const uy = norm > 10 ? rawDy / norm : 0;
+    forceLine = { ux: Number(ux.toFixed(4)), uy: Number(uy.toFixed(4)) };
+
+    // Perpendicular moment arm from each joint to the Line of Force
+    const dSh = Math.abs((shoulderJoint.x - loadPoint.x) * uy - (shoulderJoint.y - loadPoint.y) * ux);
+    const dEl = Math.abs((elbowJoint.x - loadPoint.x) * uy - (elbowJoint.y - loadPoint.y) * ux);
+    const eps = 35;
+    primaryPct = Math.round(((dSh + eps) / (dSh + dEl + 2 * eps)) * 100);
+    secondaryPct = 100 - primaryPct;
   } else if (isUpper && shoulderJoint && elbowJoint) {
     const dSh = Math.abs(shoulderJoint.x - loadPoint.x);
     const dEl = Math.abs(elbowJoint.x - loadPoint.x);
@@ -360,6 +376,7 @@ export function applyLeverGeometricGuards(
       ankle_joint: ankleJoint,
       elbow_joint: elbowJoint,
       tension_minimal: Boolean(lever.tension_minimal),
+      force_line: forceLine,
     },
     primaryPct,
     secondaryPct,
