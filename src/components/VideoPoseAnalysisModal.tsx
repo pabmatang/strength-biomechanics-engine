@@ -61,6 +61,7 @@ import { ResistanceCurveEditor } from './ResistanceCurveEditor';
 import { type MachineResistanceProfile } from '../utils/machinePhysicsEngine';
 import { isSuperUserMode } from '../utils/superuserCurveStore';
 import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, computeRelativePlayerClock, formatAlignmentMetric, createFrozenTrimRange, resolveEffectivePlayerRange, shouldDisplayAlignmentMetric, DEFAULT_TECHNIQUE_ACCORDIONS, type FrozenTrimRange } from '../utils/videoCompressor';
+import { transcodeVideoToMp4 } from '../utils/movTranscoder';
 import { useOptionalVideoAnalysisQueue } from '../context/VideoAnalysisQueueContext';
 import { AlignmentInspectModal } from './AlignmentInspectModal';
 import {
@@ -1341,6 +1342,10 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   // Pipeline execution & analysis state
   const [pipelineState, setPipelineState] = useState<'idle' | 'compressing' | 'analyzing' | 'ready' | 'error'>('idle');
   const [pipelineMessage, setPipelineMessage] = useState<string>('');
+  const [isTranscodingMov, setIsTranscodingMov] = useState<boolean>(false);
+  const [transcodeProgress, setTranscodeProgress] = useState<number>(0);
+  const [transcodeStage, setTranscodeStage] = useState<string>('');
+  const hasAttemptedTranscodeRef = useRef<boolean>(false);
   const [analysisData, setAnalysisData] = useState<BiomechanicsAnalysisResponse | null>(null);
   const [currentFrame, setCurrentFrame] = useState<BiomechanicsFrame | null>(null);
 
@@ -1765,12 +1770,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     }
   };
 
-  // Video File Upload Handler - Loads video preview and shows Trimmer before analyzing
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    videoQueue?.dismissJob();
-
+  // Load a video File (either direct upload or auto-transcoded MP4) into the modal
+  const loadVideoFileIntoModal = (file: File) => {
     uploadedFileRef.current = file;
 
     if (uploadedVideoUrl) {
@@ -1814,6 +1815,37 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     setBackendReadyWhileCheckIn(false);
     pendingAnalysisResultRef.current = null;
     setPipelineProgress(0);
+  };
+
+  const runMovAutoTranscode = async (sourceFile: File) => {
+    if (isTranscodingMov) return;
+    setIsTranscodingMov(true);
+    setTranscodeProgress(5);
+    setTranscodeStage('Preparando conversión a MP4 (H.264)...');
+    setVideoCodecError(null);
+    try {
+      const mp4File = await transcodeVideoToMp4(sourceFile, (pct, stage) => {
+        setTranscodeProgress(pct);
+        setTranscodeStage(stage);
+      });
+      loadVideoFileIntoModal(mp4File);
+    } catch (err: any) {
+      const msg = String(err?.message || err);
+      setVideoCodecError(
+        `No se pudo convertir automáticamente este archivo (${msg.slice(0, 90)}). Expórtalo a MP4 (H.264) desde tu móvil antes de subirlo.`
+      );
+    } finally {
+      setIsTranscodingMov(false);
+    }
+  };
+
+  // Video File Upload Handler - Loads video preview and shows Trimmer before analyzing
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    videoQueue?.dismissJob();
+    hasAttemptedTranscodeRef.current = false;
+    loadVideoFileIntoModal(file);
   };
 
   // Extract 7 quick thumbnails for WhatsApp-style filmstrip trimmer
@@ -3414,6 +3446,11 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     const isMovOrUnsupported =
                       /no supported streams|DEMUXER_ERROR|MEDIA_ERR_SRC_NOT_SUPPORTED/i.test(msg) ||
                       err?.code === 4;
+                    if (isMovOrUnsupported && uploadedFileRef.current && !hasAttemptedTranscodeRef.current) {
+                      hasAttemptedTranscodeRef.current = true;
+                      void runMovAutoTranscode(uploadedFileRef.current);
+                      return;
+                    }
                     setVideoCodecError(
                       isMovOrUnsupported
                         ? 'Este archivo (.MOV o códec ProRes/HEVC de cámara) no es compatible con el navegador. Expórtalo o conviértelo a MP4 (H.264) desde tu móvil antes de analizarlo.'
@@ -3432,8 +3469,27 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 )}
               </div>
 
+              {/* Auto MP4 Transcoder Overlay for .MOV / ProRes / HEVC */}
+              {isTranscodingMov && (
+                <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-6 z-40 text-center gap-3">
+                  <Loader2 className="w-8 h-8 animate-spin text-cyan-400" />
+                  <p className="text-sm font-black text-white">
+                    {transcodeStage || 'Exportando vídeo a MP4 (H.264)...'}
+                  </p>
+                  <div className="w-full max-w-xs h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-cyan-500 to-blue-500 transition-all duration-300"
+                      style={{ width: `${Math.max(5, Math.min(100, transcodeProgress))}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-400 max-w-xs">
+                    Tu archivo .MOV usa un códec de cámara no soportado directamente por el navegador; MIA lo está convirtiendo a MP4 automáticamente.
+                  </p>
+                </div>
+              )}
+
               {/* Codec / Format Error Alert */}
-              {videoCodecError && (
+              {videoCodecError && !isTranscodingMov && (
                 <div className="absolute top-3 left-3 right-3 p-3 bg-amber-950/95 border border-amber-500/60 rounded-xl text-amber-100 text-xs flex items-center gap-2 z-40 backdrop-blur-md shadow-xl">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                   <span className="font-semibold leading-snug">{videoCodecError}</span>
