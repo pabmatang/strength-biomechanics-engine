@@ -61,13 +61,13 @@ REGLAS BIOMECÁNICAS OBLIGATORIAS:
    - En Peso Muerto Rumano / Bisagra de cadera, estima el ángulo real de rodilla y cadera aunque un disco tape parcialmente (rodilla típica en RDL: 140°–175°; nunca inventes 40° con piernas casi rectas).
    - Evalúa estado ("optimal", "caution", "risk") y escribe notas clínicas en español conciso (1–2 frases).
 2. PESO MUERTO RUMANO / BISAGRA DE CADERA (si aplica):
-   - Clasifica el foco dominante real según la flexión de rodilla observada en IMAGEN 1 (Fondo):
-     * Rodilla casi extendida (~155°–180°): "primary_muscle": "Isquiosurales (Femoral)" (mayor tensión en isquios).
-     * Rodilla más flexionada (~125°–150°): "primary_muscle": "Glúteo Mayor" (mayor brazo de momento en cadera y menor acortamiento isquiosural).
+   - Observa la flexión real de la rodilla en IMAGEN 1 (Fondo), aunque un disco tape parcialmente:
+     * Si la rodilla está claramente flexionada (~125°–150°, tibia inclinada o muslo bajando) -> reporta el ángulo real (< 150°) y "primary_muscle": "Glúteo Mayor" (mayor flexión de rodilla desplaza el brazo de momento al glúteo y acorta/descarga los isquiosurales).
+     * Solo si la rodilla está casi completamente extendida (~155°–180°, tibia vertical) -> "primary_muscle": "Isquiosurales (Femoral)" (máximo estiramiento en isquios).
    - En "stretch_lever" y "peak_lever", devuelve coordenadas normalizadas [0..1000] (donde (0,0) es arriba-izquierda y (1000,1000) abajo-derecha):
      * "load_point": centro exacto de las MANOS / BARRA (nunca en la cabeza ni en el borde lejano del disco).
-     * "hip_joint": centro anatómico real de la CADERA / TROCANTER (por debajo del hombro, por encima de la rodilla; nunca en el codo/pecho).
-     * "knee_joint": centro anatómico real de la RODILLA.
+     * "hip_joint": centro anatómico real de la CADERA / TROCANTER (centro del perfil glúteo-cadera; nunca en el codo/pecho).
+     * "knee_joint": centro anatómico real de la RODILLA (aunque quede detrás del disco).
      * "shoulder_joint", "ankle_joint", "elbow_joint": opcionales [0..1000].
      * En IMAGEN 2 (Bloqueo erguido de pie): marca "tension_minimal": true si la barra cuelga verticalmente alineada sobre cadera/tobillos.
 3. HIP THRUST / PUENTE DE GLÚTEO (si aplica):

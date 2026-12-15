@@ -17,7 +17,7 @@ function buildArcSvgPath(
   a: [number, number],
   vertex: [number, number],
   b: [number, number],
-  radius: number = 68
+  radius: number = 44
 ): { path: string; labelPos: [number, number] } {
   const angA = Math.atan2(a[1] - vertex[1], a[0] - vertex[0]);
   const angB = Math.atan2(b[1] - vertex[1], b[0] - vertex[0]);
@@ -32,8 +32,8 @@ function buildArcSvgPath(
   const endY = vertex[1] + radius * Math.sin(angB);
   const midAng = angA + diff * 0.5;
   const labelPos: [number, number] = [
-    Math.max(40, Math.min(960, vertex[0] + (radius + 36) * Math.cos(midAng))),
-    Math.max(30, Math.min(970, vertex[1] + (radius + 36) * Math.sin(midAng))),
+    Math.max(40, Math.min(960, vertex[0] + (radius + 26) * Math.cos(midAng))),
+    Math.max(30, Math.min(970, vertex[1] + (radius + 26) * Math.sin(midAng))),
   ];
 
   const path = `M ${vertex[0]} ${vertex[1]} L ${startX.toFixed(1)} ${startY.toFixed(1)} A ${radius} ${radius} 0 0 ${sweepFlag} ${endX.toFixed(1)} ${endY.toFixed(1)} Z`;
@@ -146,12 +146,22 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
               })}
 
               {/* Angle arcs & floating pills */}
-              {arcs.map((arc) => {
+              {arcs.filter((arc) => {
+                if (arc.id === 'elbow' && arcs.some((o) => o.id === 'hip' || o.id === 'knee')) {
+                  const vE = overlay[arc.vertex];
+                  const vH = overlay.hip;
+                  const vK = overlay.knee;
+                  if (vE && ((vH && Math.hypot(vE[0] - vH[0], vE[1] - vH[1]) < 95) || (vK && Math.hypot(vE[0] - vK[0], vE[1] - vK[1]) < 95))) {
+                    return false;
+                  }
+                }
+                return true;
+              }).map((arc) => {
                 const pA = overlay[arc.a];
                 const pV = overlay[arc.vertex];
                 const pB = overlay[arc.b];
                 if (!pA || !pV || !pB) return null;
-                const { path, labelPos } = buildArcSvgPath(pA, pV, pB, 68);
+                const { path, labelPos } = buildArcSvgPath(pA, pV, pB, 44);
                 return (
                   <g key={arc.id}>
                     <path

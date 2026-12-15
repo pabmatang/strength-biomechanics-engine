@@ -302,14 +302,22 @@ export function applyLeverGeometricGuards(
     }
   }
 
-  // Guard 2b: Anchor upper-body shoulder/elbow to MediaPipe when VLM omitted or drifted
+  // Guard 2b: Anchor upper-body shoulder/elbow to MediaPipe when VLM omitted or drifted onto handle/load
   const isUpper = exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
   if (isUpper && mpJoints) {
-    if (!shoulderJoint && mpJoints.shoulder.score >= 0.25) {
-      shoulderJoint = { x: clamp1000(mpJoints.shoulder.x * 1000), y: clamp1000(mpJoints.shoulder.y * 1000) };
+    if (mpJoints.shoulder.score >= 0.35) {
+      const mpSh = { x: clamp1000(mpJoints.shoulder.x * 1000), y: clamp1000(mpJoints.shoulder.y * 1000) };
+      if (!shoulderJoint || Math.hypot(shoulderJoint.x - mpSh.x, shoulderJoint.y - mpSh.y) > 130) {
+        shoulderJoint = mpSh;
+      }
     }
-    if (!elbowJoint && mpJoints.elbow.score >= 0.25) {
-      elbowJoint = { x: clamp1000(mpJoints.elbow.x * 1000), y: clamp1000(mpJoints.elbow.y * 1000) };
+    if (mpJoints.elbow.score >= 0.35) {
+      const mpEl = { x: clamp1000(mpJoints.elbow.x * 1000), y: clamp1000(mpJoints.elbow.y * 1000) };
+      const vlmTooCloseToLoad = elbowJoint ? Math.hypot(elbowJoint.x - loadPoint.x, elbowJoint.y - loadPoint.y) < 70 : true;
+      const mpFurtherFromLoad = Math.hypot(mpEl.x - loadPoint.x, mpEl.y - loadPoint.y) > 70;
+      if (!elbowJoint || (vlmTooCloseToLoad && mpFurtherFromLoad) || Math.hypot(elbowJoint.x - mpEl.x, elbowJoint.y - mpEl.y) > 130) {
+        elbowJoint = mpEl;
+      }
     }
   }
 
@@ -539,7 +547,9 @@ export async function runHybridVideoAnalysis(
         const candPeak =
           contactSheet.tileFrameIndices[kfResp.data.peak_tile_idx] ?? defaultPeakIdx;
 
-        // Physical Hip Thrust guard: stretch hip_y must be lower on screen (larger y) than peak
+        // Physical guards for keyframe polarity:
+        // 1) Hip Thrust: stretch hip_y must be lower on screen (larger y) than peak
+        // 2) Pull / Row: stretch must have LARGER elbow angle (arms extended) than peak (arms flexed)
         if (exerciseFamily === 'hip_thrust') {
           const sHipY = frames[candStretch]?.joints.hip.y ?? 0;
           const pHipY = frames[candPeak]?.joints.hip.y ?? 0;
@@ -549,6 +559,18 @@ export async function runHybridVideoAnalysis(
           } else {
             stretchIdx = defaultStretchIdx;
             peakIdx = defaultPeakIdx;
+          }
+        } else if (exerciseFamily === 'pull' && frames[candStretch] && frames[candPeak]) {
+          const sF = frames[candStretch].joints;
+          const pF = frames[candPeak].joints;
+          const sEl = computeAngleDeg(sF.shoulder, sF.elbow, sF.wrist);
+          const pEl = computeAngleDeg(pF.shoulder, pF.elbow, pF.wrist);
+          if (sEl + 15 < pEl) {
+            stretchIdx = candPeak;
+            peakIdx = candStretch;
+          } else {
+            stretchIdx = candStretch;
+            peakIdx = candPeak;
           }
         } else {
           stretchIdx = candStretch;
