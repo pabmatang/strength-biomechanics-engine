@@ -21,6 +21,9 @@ describe('VLM multi-provider cascade router', () => {
       if (url.includes('gemini-3.1-flash-lite')) {
         return new Response('Rate limited', { status: 429 });
       }
+      if (url.includes('gemini-2.5-flash-lite')) {
+        return new Response('Rate limited', { status: 429 });
+      }
       if (url.includes('openrouter.ai')) {
         return new Response('Upstream busy', { status: 503 });
       }
@@ -54,8 +57,8 @@ describe('VLM multi-provider cascade router', () => {
     expect(res.providerUsed).toBe('cloudflare_workers_ai');
     expect(res.data.stretch_tile_idx).toBe(3);
     expect(res.data.peak_tile_idx).toBe(7);
-    expect(res.fallbackChainErrors).toHaveLength(3);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(res.fallbackChainErrors).toHaveLength(4);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(aiRunMock).toHaveBeenCalledTimes(1);
   });
 

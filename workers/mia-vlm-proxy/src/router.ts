@@ -281,6 +281,18 @@ export async function callVlmWithFallback<T>(options: {
           signal
         ),
     });
+    chain.push({
+      provider: 'google_ai_studio',
+      model: 'gemini-2.5-flash-lite',
+      invoke: (signal) =>
+        callGoogleAiStudio(
+          env.GEMINI_API_KEY!,
+          'gemini-2.5-flash-lite',
+          prompt,
+          imagesBase64,
+          signal
+        ),
+    });
   }
 
   // 3. OpenRouter Free VLM

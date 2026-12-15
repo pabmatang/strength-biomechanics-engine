@@ -26,23 +26,23 @@ export const KeyframeSelectionSchema = z.object({
 export type KeyframeSelection = z.infer<typeof KeyframeSelectionSchema>;
 
 export const FrameAlignmentEvalSchema = z.object({
-  status: z.enum(['optimal', 'caution', 'risk']).default('optimal'),
+  status: z.enum(['optimal', 'caution', 'risk']).catch('optimal'),
   elbow_angle: z.number().nullable().optional().default(null),
   shoulder_abduction: z.number().nullable().optional().default(null),
   hip_angle: z.number().nullable().optional().default(null),
   knee_angle: z.number().nullable().optional().default(null),
   torso_inclination: z.number().nullable().optional().default(null),
   narrow_grip_detected: z.boolean().optional().default(false),
-  clinical_note: z.string(),
+  clinical_note: z.string().optional().default('Alineación articular dentro de rango.'),
 });
 
 export const MomentArmSplitItemSchema = z.object({
   label: z.string(),
-  pct: z.number().min(0).max(100),
+  pct: z.coerce.number().min(0).max(100),
 });
 
 export const FrameLeverAnchorsSchema = z.object({
-  load_point: AnchorPointSchema,
+  load_point: AnchorPointSchema.catch({ x: 500, y: 500 }),
   primary_joint: AnchorPointSchema.nullable().optional().default(null),
   secondary_joint: AnchorPointSchema.nullable().optional().default(null),
   hip_joint: AnchorPointSchema.nullable().optional().default(null),
