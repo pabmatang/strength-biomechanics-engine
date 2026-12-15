@@ -129,7 +129,7 @@ export function getAnalysisEngineMode(): 'edge_vlm' | 'cerebrium' {
   return raw === 'cerebrium' ? 'cerebrium' : 'edge_vlm';
 }
 
-const DEFAULT_VLM_WORKER_URL = 'https://mia-vlm-proxy.pablo-mateos.workers.dev';
+const DEFAULT_VLM_WORKER_URL = 'https://2a3bc264-mia-vlm-proxy.pablo-mateos.workers.dev';
 
 function getWorkerConfig(): { workerUrl: string; clientToken: string } {
   const workerUrl = (readEnvVar('VITE_VLM_WORKER_URL') || DEFAULT_VLM_WORKER_URL)
