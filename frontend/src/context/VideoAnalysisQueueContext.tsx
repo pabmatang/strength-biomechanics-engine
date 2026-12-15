@@ -1,10 +1,10 @@
 import React, { createContext, useContext, useState, useRef, useCallback } from 'react';
 import { CheckCircle2, Loader2, AlertTriangle, RotateCcw, X } from 'lucide-react';
 import {
-  analyzeVideoWithModal,
   BiomechanicsAnalysisResponse,
   ExerciseConfig,
 } from '../services/modalBiomechanicsClient';
+import { getAnalysisEngineMode, runHybridVideoAnalysis } from '../services/videoAnalysisClient';
 import { trimAndCompressVideo, type FrozenTrimRange } from '../utils/videoCompressor';
 
 export type BackgroundJobStatus = 'compressing' | 'analyzing' | 'completed' | 'error';
@@ -120,13 +120,14 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
     });
 
     try {
+      const useEdgeVlm = getAnalysisEngineMode() !== 'cerebrium';
       let uploadBlob: Blob = params.sourceFile;
       let sendRange: { startTime: number; endTime: number } | undefined = {
-        startTime: params.trimRange.start,
-        endTime: params.trimRange.end,
+        startTime: boundedTrim.start,
+        endTime: boundedTrim.end,
       };
 
-      if (params.shouldCompress) {
+      if (!useEdgeVlm && params.shouldCompress) {
         const compressedBlob = await trimAndCompressVideo(
           params.sourceFile,
           params.trimRange.start,
@@ -163,13 +164,14 @@ export const VideoAnalysisQueueProvider: React.FC<{ children: React.ReactNode }>
               ...prev,
               status: 'analyzing',
               progress: 12,
-              stageMessage: 'Analizando cinemática en GPU...',
+              stageMessage: useEdgeVlm ? 'Analizando pose local...' : 'Analizando cinemática en GPU...',
             }
           : prev
       );
 
-      const resData = await analyzeVideoWithModal(uploadBlob, params.config, params.fileId, {
+      const resData = await runHybridVideoAnalysis(uploadBlob, params.config, params.fileId, {
         range: sendRange,
+        videoUrl: useEdgeVlm ? params.videoObjectUrl : undefined,
         onProgress: (stage, pct) => {
           if (activeRunIdRef.current !== runId) return;
           setJob((prev) =>

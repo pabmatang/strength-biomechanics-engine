@@ -1,0 +1,335 @@
+import type { ZodType, ZodTypeDef } from 'zod';
+
+export interface WorkersAiBinding {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
+export interface RouterEnv {
+  PRIMARY_VLM_BASE_URL?: string;
+  PRIMARY_VLM_API_KEY?: string;
+  PRIMARY_VLM_MODEL?: string;
+  GEMINI_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
+  CF_VLM_MODEL?: string;
+  AI?: WorkersAiBinding;
+}
+
+export interface VlmCallSuccess<T> {
+  data: T;
+  providerUsed: string;
+  modelUsed: string;
+  latencyMs: number;
+  fallbackChainErrors: string[];
+}
+
+interface ProviderSpec {
+  provider: string;
+  model: string;
+  invoke: (signal: AbortSignal) => Promise<{ rawText: string; status?: number }>;
+}
+
+const REQUEST_TIMEOUT_MS = 15_000;
+
+export function extractJsonFromText(rawText: string): unknown {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) {
+    throw new Error('Empty VLM response');
+  }
+
+  // Strip optional markdown code fences
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
+
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const firstBrace = candidate.indexOf('{');
+    const lastBrace = candidate.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('Invalid JSON payload from VLM');
+  }
+}
+
+function stripDataUrlPrefix(b64: string): { mimeType: string; data: string } {
+  const match = b64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.*)$/s);
+  if (match) {
+    return { mimeType: match[1], data: match[2] };
+  }
+  return { mimeType: 'image/jpeg', data: b64 };
+}
+
+function toDataUrl(b64: string): string {
+  if (b64.startsWith('data:image/')) return b64;
+  return `data:image/jpeg;base64,${b64}`;
+}
+
+async function callOpenAiCompat(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  prompt: string,
+  imagesBase64: string[],
+  signal: AbortSignal,
+  extraHeaders?: Record<string, string>
+): Promise<{ rawText: string; status: number }> {
+  const url = `${baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const content: Array<Record<string, unknown>> = [{ type: 'text', text: prompt }];
+  for (const img of imagesBase64) {
+    content.push({
+      type: 'image_url',
+      image_url: { url: toDataUrl(img) },
+    });
+  }
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+      ...(extraHeaders || {}),
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.1,
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'user', content }],
+    }),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    const err = new Error(`HTTP ${resp.status}: ${errText.slice(0, 220)}`);
+    (err as Error & { status?: number }).status = resp.status;
+    throw err;
+  }
+
+  const json = (await resp.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const rawText = json?.choices?.[0]?.message?.content ?? '';
+  return { rawText, status: resp.status };
+}
+
+async function callGoogleAiStudio(
+  apiKey: string,
+  model: string,
+  prompt: string,
+  imagesBase64: string[],
+  signal: AbortSignal
+): Promise<{ rawText: string; status: number }> {
+  const cleanModel = model.replace(/^models\//, '');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  for (const img of imagesBase64) {
+    const { mimeType, data } = stripDataUrlPrefix(img);
+    parts.push({
+      inline_data: {
+        mime_type: mimeType,
+        data,
+      },
+    });
+  }
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
+    }),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    const err = new Error(`HTTP ${resp.status}: ${errText.slice(0, 220)}`);
+    (err as Error & { status?: number }).status = resp.status;
+    throw err;
+  }
+
+  const json = (await resp.json()) as {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+  };
+  const rawText =
+    json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') ?? '';
+  return { rawText, status: resp.status };
+}
+
+async function callCloudflareWorkersAi(
+  ai: WorkersAiBinding,
+  model: string,
+  prompt: string,
+  imagesBase64: string[]
+): Promise<{ rawText: string }> {
+  const imageUrls = imagesBase64.map((img) => toDataUrl(img));
+  const payload: Record<string, unknown> = {
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          ...imageUrls.map((url) => ({ type: 'image_url', image_url: { url } })),
+        ],
+      },
+    ],
+    max_tokens: 1800,
+    temperature: 0.1,
+  };
+
+  const out = (await ai.run(model, payload)) as {
+    response?: string;
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const rawText = out?.response ?? out?.choices?.[0]?.message?.content ?? JSON.stringify(out ?? '');
+  return { rawText };
+}
+
+function shouldCascadeError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  if (status === 429 || status === 404 || (typeof status === 'number' && status >= 500)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (
+    msg.includes('AbortError') ||
+    msg.includes('timeout') ||
+    msg.includes('Invalid JSON') ||
+    msg.includes('Empty VLM') ||
+    msg.includes('HTTP 429') ||
+    msg.includes('HTTP 5') ||
+    msg.includes('HTTP 404') ||
+    msg.includes('ZodError') ||
+    err?.constructor?.name === 'ZodError'
+  ) {
+    return true;
+  }
+  // Network fetch failures or schema failures also cascade to next provider
+  return true;
+}
+
+export async function callVlmWithFallback<T>(options: {
+  env: RouterEnv;
+  prompt: string;
+  imagesBase64: string[];
+  schema: ZodType<T, ZodTypeDef, unknown>;
+  timeoutMs?: number;
+}): Promise<VlmCallSuccess<T>> {
+  const { env, prompt, imagesBase64, schema, timeoutMs = REQUEST_TIMEOUT_MS } = options;
+  const startedAt = Date.now();
+  const fallbackChainErrors: string[] = [];
+
+  const chain: ProviderSpec[] = [];
+
+  // 1. Primary OpenAI-compatible VLM (optional, e.g. Groq / Cerebras / self-hosted)
+  if (env.PRIMARY_VLM_BASE_URL && env.PRIMARY_VLM_API_KEY) {
+    const model = env.PRIMARY_VLM_MODEL || 'llama-3.2-11b-vision-instruct';
+    chain.push({
+      provider: 'primary_openai_compat',
+      model,
+      invoke: (signal) =>
+        callOpenAiCompat(
+          env.PRIMARY_VLM_BASE_URL!,
+          env.PRIMARY_VLM_API_KEY!,
+          model,
+          prompt,
+          imagesBase64,
+          signal
+        ),
+    });
+  }
+
+  // 2. Google AI Studio (NEVER *-image models)
+  if (env.GEMINI_API_KEY) {
+    chain.push({
+      provider: 'google_ai_studio',
+      model: 'gemini-3.5-flash-lite',
+      invoke: (signal) =>
+        callGoogleAiStudio(
+          env.GEMINI_API_KEY!,
+          'gemini-3.5-flash-lite',
+          prompt,
+          imagesBase64,
+          signal
+        ),
+    });
+    chain.push({
+      provider: 'google_ai_studio',
+      model: 'gemini-3.1-flash-lite',
+      invoke: (signal) =>
+        callGoogleAiStudio(
+          env.GEMINI_API_KEY!,
+          'gemini-3.1-flash-lite',
+          prompt,
+          imagesBase64,
+          signal
+        ),
+    });
+  }
+
+  // 3. OpenRouter Free VLM
+  if (env.OPENROUTER_API_KEY) {
+    const orModel = 'google/gemma-4-31b-it:free';
+    chain.push({
+      provider: 'openrouter',
+      model: orModel,
+      invoke: (signal) =>
+        callOpenAiCompat(
+          'https://openrouter.ai/api/v1',
+          env.OPENROUTER_API_KEY!,
+          orModel,
+          prompt,
+          imagesBase64,
+          signal,
+          { 'HTTP-Referer': 'https://mia-biomechanics.app', 'X-Title': 'MIA Biomechanics' }
+        ),
+    });
+  }
+
+  // 4. Cloudflare Workers AI Edge Fallback
+  if (env.AI) {
+    const cfModel = env.CF_VLM_MODEL || '@cf/meta/llama-4-scout-17b-16e-instruct';
+    chain.push({
+      provider: 'cloudflare_workers_ai',
+      model: cfModel,
+      invoke: async () => callCloudflareWorkersAi(env.AI!, cfModel, prompt, imagesBase64),
+    });
+  }
+
+  if (chain.length === 0) {
+    throw new Error('No VLM providers configured in Worker environment');
+  }
+
+  for (const step of chain) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('VLM request timeout')), timeoutMs);
+    try {
+      const { rawText } = await step.invoke(controller.signal);
+      const parsedJson = extractJsonFromText(rawText);
+      const validated = schema.parse(parsedJson);
+      return {
+        data: validated,
+        providerUsed: step.provider,
+        modelUsed: step.model,
+        latencyMs: Date.now() - startedAt,
+        fallbackChainErrors,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      fallbackChainErrors.push(`${step.provider}/${step.model}: ${msg}`);
+      if (!shouldCascadeError(err)) {
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw new Error(`All VLM providers failed: ${fallbackChainErrors.join(' | ')}`);
+}

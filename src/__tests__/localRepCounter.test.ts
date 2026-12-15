@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeLocalKinematicsAndVbt,
+  type PoseLandmarkFrame,
+} from '../services/localRepCounter';
+
+function makeRdlFrame(timeSec: number, shoulderY: number, opts?: { hipOccluded?: boolean }): PoseLandmarkFrame {
+  return {
+    timeSec,
+    personPresent: true,
+    lockedSide: 'right',
+    joints: {
+      shoulder: { x: 0.48, y: shoulderY, score: 0.95 },
+      elbow: { x: 0.47, y: shoulderY + 0.14, score: 0.9 },
+      wrist: { x: 0.46, y: shoulderY + 0.28, score: 0.9 },
+      hip: { x: 0.56, y: opts?.hipOccluded ? 0.52 : 0.48, score: opts?.hipOccluded ? 0.2 : 0.9 },
+      knee: { x: 0.52, y: 0.68, score: 0.88 },
+      ankle: { x: 0.52, y: 0.88, score: 0.92 },
+    },
+  };
+}
+
+function makeHipThrustFrame(timeSec: number, hipY: number): PoseLandmarkFrame {
+  return {
+    timeSec,
+    personPresent: true,
+    lockedSide: 'right',
+    joints: {
+      shoulder: { x: 0.36, y: 0.42, score: 0.92 },
+      elbow: { x: 0.38, y: 0.48, score: 0.85 },
+      wrist: { x: 0.42, y: 0.52, score: 0.85 },
+      hip: { x: 0.52, y: hipY, score: 0.95 },
+      knee: { x: 0.68, y: 0.44, score: 0.95 },
+      ankle: { x: 0.69, y: 0.68, score: 0.92 },
+    },
+  };
+}
+
+describe('localRepCounter (Schmitt Trigger + Scientific VBT)', () => {
+  it('detects all 8 reps on RDL starting standing (frame 0 HIGH) with occlusion ripples', () => {
+    const fps = 15;
+    const frames: PoseLandmarkFrame[] = [];
+    // 8 reps: each 3.6s (1.8s down + 1.8s up), starting standing (shoulderY = 0.25 -> 0.46 -> 0.25)
+    // Plus slight slowing on last 2 reps for realistic VBT
+    const repDurations = [3.2, 3.2, 3.2, 3.4, 3.4, 3.6, 4.0, 4.4];
+    let t = 0;
+
+    // 0.3s standing before Rep #1 starts
+    for (let k = 0; k < 5; k++) {
+      frames.push(makeRdlFrame(t, 0.25));
+      t += 1 / fps;
+    }
+
+    for (let r = 0; r < repDurations.length; r++) {
+      const dur = repDurations[r];
+      const nSteps = Math.round(dur * fps);
+      for (let s = 0; s < nSteps; s++) {
+        const phase = s / nSteps; // 0..1
+        // cosine wave: 0 -> 1 -> 0 (down then up)
+        const depth = 0.5 * (1 - Math.cos(2 * Math.PI * phase));
+        // inject tiny 1-frame plate occlusion ripple near bottom
+        const ripple = Math.abs(phase - 0.5) < 0.05 && s % 2 === 0 ? 0.012 : 0;
+        const shY = 0.25 + depth * 0.22 + ripple;
+        frames.push(makeRdlFrame(t, shY, { hipOccluded: depth > 0.7 }));
+        t += 1 / fps;
+      }
+    }
+
+    const res = computeLocalKinematicsAndVbt(frames, 'romanian_deadlift', 'Peso Muerto Rumano');
+    expect(res.family).toBe('hip_hinge');
+    expect(res.totalReps).toBe(8);
+    expect(res.repetitionsSummary).toHaveLength(8);
+    expect(res.repetitionsSummary[0].eccentric_sec).toBeLessThan(3.5);
+    expect(res.velocityLossPct).toBeGreaterThan(0);
+    expect(res.keyMoments.length).toBeLessThanOrEqual(3);
+  });
+
+  it('winsorizes a noisy fast Rep #6 so v_best stays on Rep #1/#2 (no false RIR 0)', () => {
+    const fps = 15;
+    const frames: PoseLandmarkFrame[] = [];
+    // Reps 1..5 steady ~2.4s each; Rep #6 has a sudden short concentric spike (0.6s); Rep #7 steady ~2.6s
+    const concDurs = [1.2, 1.25, 1.3, 1.35, 1.4, 0.55, 1.45];
+    let t = 0;
+
+    for (let r = 0; r < concDurs.length; r++) {
+      const eccDur = 1.4;
+      const conDur = concDurs[r];
+      const nEcc = Math.round(eccDur * fps);
+      const nCon = Math.round(conDur * fps);
+      for (let i = 0; i < nEcc; i++) {
+        const p = i / nEcc;
+        frames.push(makeRdlFrame(t, 0.25 + 0.22 * p));
+        t += 1 / fps;
+      }
+      for (let i = 0; i < nCon; i++) {
+        const p = i / nCon;
+        frames.push(makeRdlFrame(t, 0.47 - 0.22 * p));
+        t += 1 / fps;
+      }
+    }
+
+    const res = computeLocalKinematicsAndVbt(frames, 'romanian_deadlift', 'Peso Muerto Rumano');
+    expect(res.totalReps).toBe(7);
+    // Without winsorizing Rep #6, loss would be 1 - (1/1.45)/(1/0.55) = 62% (RIR 0).
+    // With winsorizing Rep #6 to early median (~1.25s), loss vs Rep #1 (~1.2s) is ~17% (RIR >= 2).
+    expect(res.velocityLossPct).toBeLessThan(35);
+    expect(res.exactRir).toBeGreaterThanOrEqual(2);
+  });
+
+  it('counts 7 reps cleanly on Hip Thrust', () => {
+    const fps = 15;
+    const frames: PoseLandmarkFrame[] = [];
+    let t = 0;
+    // Start at bottom (hipY = 0.62 -> up to 0.40 -> back to 0.62)
+    for (let r = 0; r < 7; r++) {
+      const nHalf = Math.round(1.1 * fps);
+      for (let i = 0; i < nHalf; i++) {
+        const p = i / nHalf;
+        frames.push(makeHipThrustFrame(t, 0.62 - 0.22 * p));
+        t += 1 / fps;
+      }
+      for (let i = 0; i < nHalf; i++) {
+        const p = i / nHalf;
+        frames.push(makeHipThrustFrame(t, 0.40 + 0.22 * p));
+        t += 1 / fps;
+      }
+    }
+
+    const res = computeLocalKinematicsAndVbt(frames, 'hip_thrust', 'Hip Thrust');
+    expect(res.family).toBe('hip_thrust');
+    expect(res.totalReps).toBe(7);
+  });
+});

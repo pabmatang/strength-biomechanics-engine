@@ -1,0 +1,20 @@
+name = "mia-vlm-proxy"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[ai]
+binding = "AI"
+
+[vars]
+GEMINI_MODELS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+OPENROUTER_VLM_MODEL = "google/gemma-4-31b-it:free"
+CF_VLM_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct"
+ALLOWED_ORIGINS = "*"
+
+# Secrets to configure via `wrangler secret put`:
+# - GEMINI_API_KEY
+# - MIA_CLIENT_TOKEN
+# - OPENROUTER_API_KEY (optional)
+# - PRIMARY_VLM_BASE_URL (optional production override)
+# - PRIMARY_VLM_API_KEY (optional production override)
+# - PRIMARY_VLM_MODEL (optional production override)

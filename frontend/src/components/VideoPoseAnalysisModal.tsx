@@ -64,13 +64,13 @@ import { trimAndCompressVideo, computeSlidingTrimWindow, clampPlayerTimeToTrim, 
 import { useOptionalVideoAnalysisQueue } from '../context/VideoAnalysisQueueContext';
 import { AlignmentInspectModal } from './AlignmentInspectModal';
 import {
-  analyzeVideoWithModal,
   requestCoachReviewWithModal,
   AlignmentFrame,
   BiomechanicsAnalysisResponse,
   BiomechanicsFrame,
   ExerciseConfig,
   IntensityMetrics,
+  LeverAnchorsData,
   RepetitionSummary,
   TimelineCue,
   AlignmentCheck,
@@ -79,6 +79,7 @@ import {
   IntensityAudit,
   RepComparison
 } from '../services/modalBiomechanicsClient';
+import { runHybridVideoAnalysis } from '../services/videoAnalysisClient';
 
 export type AnalysisView = 'intensity' | 'technique';
 
@@ -490,6 +491,8 @@ interface SnapshotViewerProps {
   jointsPeak?: Record<string, [number, number]>;
   stretchLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
   peakLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
+  stretchLeverAnchors?: LeverAnchorsData | null;
+  peakLeverAnchors?: LeverAnchorsData | null;
   vectorRendered?: boolean;
   loadType?: string;
   isUpperBody: boolean;
@@ -561,6 +564,7 @@ const SingleSnapshotCanvas: React.FC<{
   b64: string;
   joints?: Record<string, [number, number]>;
   backendLeverPct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
+  leverAnchors?: LeverAnchorsData | null;
   vectorRendered?: boolean;
   loadType?: string;
   isUpperBody: boolean;
@@ -568,7 +572,7 @@ const SingleSnapshotCanvas: React.FC<{
   isCalibrating: boolean;
   pulleyOrigin: { x: number; y: number } | null;
   onSetPulleyOrigin: (pt: { x: number; y: number }) => void;
-}> = ({ title, badge, b64, joints, backendLeverPct, vectorRendered, loadType, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
+}> = ({ title, badge, b64, joints, backendLeverPct, leverAnchors, vectorRendered, loadType, isUpperBody, exerciseType, isCalibrating, pulleyOrigin, onSetPulleyOrigin }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [leverInfo, setLeverInfo] = useState<LeverInfo | null>(null);
@@ -849,11 +853,79 @@ const SingleSnapshotCanvas: React.FC<{
           </span>
         </div>
       )}
-      <canvas
-        ref={canvasRef}
-        onClick={handleCanvasClick}
-        className={`w-full h-auto max-h-[260px] object-contain rounded-t-2xl ${isCalibrating ? 'cursor-crosshair ring-2 ring-amber-400' : ''}`}
-      />
+      <div className="relative w-full">
+        <canvas
+          ref={canvasRef}
+          onClick={handleCanvasClick}
+          className={`w-full h-auto max-h-[260px] object-contain rounded-t-2xl ${isCalibrating ? 'cursor-crosshair ring-2 ring-amber-400' : ''}`}
+        />
+        {leverAnchors && !pulleyOrigin && (
+          <svg
+            viewBox="0 0 1000 1000"
+            preserveAspectRatio="none"
+            className="absolute inset-0 w-full h-full pointer-events-none rounded-t-2xl"
+          >
+            <line
+              x1={leverAnchors.load_point.x}
+              y1={0}
+              x2={leverAnchors.load_point.x}
+              y2={1000}
+              stroke="#FACC15"
+              strokeWidth={4}
+              strokeDasharray="14 10"
+              opacity={0.9}
+            />
+            {leverAnchors.hip_joint && (
+              <>
+                <line
+                  x1={leverAnchors.hip_joint.x}
+                  y1={leverAnchors.hip_joint.y}
+                  x2={leverAnchors.load_point.x}
+                  y2={leverAnchors.hip_joint.y}
+                  stroke="#F59E0B"
+                  strokeWidth={5}
+                />
+                <circle
+                  cx={leverAnchors.hip_joint.x}
+                  cy={leverAnchors.hip_joint.y}
+                  r={12}
+                  fill="#F59E0B"
+                  stroke="#FFFFFF"
+                  strokeWidth={3}
+                />
+              </>
+            )}
+            {leverAnchors.knee_joint && (
+              <>
+                <line
+                  x1={leverAnchors.knee_joint.x}
+                  y1={leverAnchors.knee_joint.y}
+                  x2={leverAnchors.load_point.x}
+                  y2={leverAnchors.knee_joint.y}
+                  stroke="#38BDF8"
+                  strokeWidth={5}
+                />
+                <circle
+                  cx={leverAnchors.knee_joint.x}
+                  cy={leverAnchors.knee_joint.y}
+                  r={12}
+                  fill="#38BDF8"
+                  stroke="#FFFFFF"
+                  strokeWidth={3}
+                />
+              </>
+            )}
+            <circle
+              cx={leverAnchors.load_point.x}
+              cy={leverAnchors.load_point.y}
+              r={11}
+              fill="#FACC15"
+              stroke="#0F172A"
+              strokeWidth={3}
+            />
+          </svg>
+        )}
+      </div>
       {/* Clean Info Bar below the photo - No overlapping text on joints */}
       <div className="w-full bg-slate-950/95 px-3 py-2 border-t border-slate-800 flex items-center justify-between text-[11px]">
         <div className="flex items-center gap-1.5">
@@ -908,6 +980,8 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
   jointsPeak,
   stretchLeverPct,
   peakLeverPct,
+  stretchLeverAnchors,
+  peakLeverAnchors,
   vectorRendered,
   loadType,
   isUpperBody,
@@ -936,6 +1010,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
               b64={stretchB64}
               joints={jointsStretch}
               backendLeverPct={stretchLeverPct}
+              leverAnchors={stretchLeverAnchors}
               vectorRendered={vectorRendered}
               loadType={loadType}
               isUpperBody={isUpperBody}
@@ -952,6 +1027,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
               b64={peakB64}
               joints={jointsPeak}
               backendLeverPct={peakLeverPct}
+              leverAnchors={peakLeverAnchors}
               vectorRendered={vectorRendered}
               loadType={loadType}
               isUpperBody={isUpperBody}
@@ -969,6 +1045,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
           b64={stretchB64}
           joints={jointsStretch}
           backendLeverPct={stretchLeverPct}
+          leverAnchors={stretchLeverAnchors}
           vectorRendered={vectorRendered}
           loadType={loadType}
           isUpperBody={isUpperBody}
@@ -984,6 +1061,7 @@ const SnapshotViewer: React.FC<SnapshotViewerProps> = ({
           b64={peakB64}
           joints={jointsPeak}
           backendLeverPct={peakLeverPct}
+          leverAnchors={peakLeverAnchors}
           vectorRendered={vectorRendered}
           loadType={loadType}
           isUpperBody={isUpperBody}
@@ -1463,7 +1541,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
         runVlm: true,
       };
 
-      const result = await analyzeVideoWithModal(blob, config, fileId, {
+      const result = await runHybridVideoAnalysis(blob, config, fileId, {
         range,
         onProgress: (stage, progress) => {
           setPipelineProgress(progress);
@@ -4584,6 +4662,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         jointsPeak={analysisData?.joints_peak}
                         stretchLeverPct={analysisData?.radiography?.stretch_lever_pct}
                         peakLeverPct={analysisData?.radiography?.peak_lever_pct}
+                        stretchLeverAnchors={analysisData?.radiography?.stretch_lever_anchors}
+                        peakLeverAnchors={analysisData?.radiography?.peak_lever_anchors}
                         vectorRendered={Boolean(analysisData?.radiography?.vector_rendered)}
                         loadType={activeExercise.loadType}
                         isUpperBody={isUpperBody}

@@ -355,6 +355,21 @@ export interface PipelineTimings {
   total_s: number;
 }
 
+export interface LeverAnchorPoint {
+  x: number;
+  y: number;
+}
+
+export interface LeverAnchorsData {
+  load_point: LeverAnchorPoint;
+  hip_joint?: LeverAnchorPoint | null;
+  knee_joint?: LeverAnchorPoint | null;
+  shoulder_joint?: LeverAnchorPoint | null;
+  ankle_joint?: LeverAnchorPoint | null;
+  elbow_joint?: LeverAnchorPoint | null;
+  tension_minimal?: boolean;
+}
+
 export interface BiomechanicsAnalysisResponse {
   fps: number;
   duration: number;
@@ -422,6 +437,8 @@ export interface BiomechanicsAnalysisResponse {
     peak_snapshot_b64?: string | null;
     stretch_lever_pct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
     peak_lever_pct?: { primary_pct: number; secondary_pct: number; tension_minimal?: boolean; label?: string };
+    stretch_lever_anchors?: LeverAnchorsData | null;
+    peak_lever_anchors?: LeverAnchorsData | null;
     vector_rendered?: boolean;
   } | null;
   timings?: PipelineTimings;
