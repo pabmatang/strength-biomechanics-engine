@@ -83,6 +83,7 @@ class TechniqueCueSchema(BaseModel):
 
 class TechniqueAuditSchema(BaseModel):
     detected_equipment: str = "libre"
+    knee_angle_bottom: Optional[int] = Field(default=None, ge=105, le=180)
     stretch_alignment: FrameAlignmentEvalSchema
     peak_alignment: FrameAlignmentEvalSchema
     stretch_lever: FrameLeverAnchorsSchema
@@ -407,13 +408,12 @@ REGLAS OBLIGATORIAS:
    - El ángulo de cadera (hip_angle) es el ángulo interno entre la línea del torso (hombro–cadera) y el fémur (cadera–rodilla): de pie erguido es ~170°–180° y en el fondo de un RDL con el torso casi paralelo al suelo es ~65°–95° (no ~110°).
 2. REGLAS BIOMECÁNICAS POR PATRÓN:
    - PESO MUERTO RUMANO / BISAGRA (romanian_deadlift, deadlift):
-     * Aunque el disco cubra la rótula, calcula SIEMPRE el knee_angle real proyectando la línea visible del fémur (desde la cadera/glúteo) y la línea visible de la tibia (desde el tobillo/espinilla). En romanian_deadlift, deadlift, squat e hip_thrust, knee_angle es OBLIGATORIO (nunca null) siempre que muslo y espinilla sean visibles.
-     * NO asumas piernas rígidas solo porque el torso esté horizontal. Evalúa con rigor cuánta flexión real hay en knee_angle en Imagen 1 (Fondo):
-       - >= 160° (piernas casi rectas / semirrígidas, flexión <= 20°): primary_muscle = "Isquiosurales (Femoral)". Nunca recomiendes "reducir flexión de rodilla".
-       - <= 150° (flexión moderada-notable, flexión >= 30°, muslo claramente inclinado hacia delante y tibia vertical): primary_muscle = "Glúteo Mayor" (la flexión de rodilla acorta distalmente los isquios y desplaza la mayor demanda mecánica al glúteo mayor).
-       - 151°-159°: primary_muscle = "Isquiosurales y Glúteo".
+     * Aunque el disco cubra la rótula, calcula SIEMPRE el knee_angle_bottom real (y stretch_alignment.knee_angle, campo obligatorio entre 105° y 180°, prohibido null) proyectando la inclinación del muslo (cadera–rodilla) frente a la tibia vertical (rodilla–tobillo).
+     * PROHIBIDO usar el comodín "Isquiosurales y Glúteo". Elige UN ÚNICO factor limitante principal según la flexión real de rodilla en Imagen 1 (Fondo):
+       - Si las rodillas se doblan claramente hacia delante/abajo al bajar (knee_angle_bottom <= 152°, flexión real >= 28°): primary_muscle = "Glúteo Mayor" (y pon "Isquiosurales (Femoral)" en synergists con ~0.55).
+       - Si las piernas van casi rectas / semirrígidas (knee_angle_bottom > 152°, flexión leve < 28°): primary_muscle = "Isquiosurales (Femoral)" (y pon "Glúteo Mayor" en synergists con ~0.55). Nunca recomiendes "reducir flexión de rodilla" en piernas semirrígidas.
      * El texto de limiting_factor_reason debe ser 100% coherente con el primary_muscle elegido (nunca titules Isquiosurales y pongas como explicación fatiga de agarre o erectores espinales).
-     * Sinergistas reales: Erectores Espinales, Trapecio, Dorsal Ancho, Antebrazos / Agarre (y el no principal entre Glúteo Mayor / Isquiosurales).
+     * Sinergistas reales: Erectores Espinales, Trapecio, Dorsal Ancho, Antebrazos / Agarre (y el músculo secundario entre Glúteo Mayor / Isquiosurales).
      * En Imagen 2 (Bloqueo de pie erguido): marca peak_lever.tension_minimal = true (la carga cae alineada sobre el eje) en vez de inventar repartos tipo 66%/34%.
    - EMPUJES (bench_press, incline_press, chest_press_machine, shoulder_press):
      * Si el agarre es estrecho o los antebrazos se inclinan hacia dentro, marca stretch_alignment.narrow_grip_detected = true, stretch_alignment.status = "caution", explícalo en clinical_note y desplaza parte del estímulo en moment_arm_split hacia Tríceps Braquial.
@@ -558,23 +558,29 @@ def analyze_technique_vlm(
     lim_reason = parsed.limiting_factor_reason
 
     ex_id_l = f"{context.get('exercise_type', '')} {context.get('exercise_name', '')}".lower()
-    if any(k in ex_id_l for k in ("romanian_deadlift", "deadlift", "peso muerto")) and stretch_san.knee_angle is not None:
-        kn_s = stretch_san.knee_angle
-        if kn_s <= 150:
-            prim_muscle = "Glúteo Mayor"
-            if "glúteo" not in lim_reason.lower() and "gluteo" not in lim_reason.lower():
-                lim_reason = (
-                    f"Flexión notable de rodilla (~{kn_s}°): acorta distalmente los isquiosurales y "
-                    f"desplaza la mayor demanda mecánica al Glúteo Mayor."
-                )
-        elif kn_s >= 160:
-            prim_muscle = "Isquiosurales (Femoral)"
-            if "isquio" not in lim_reason.lower() and "femoral" not in lim_reason.lower():
-                lim_reason = (
-                    f"Piernas semirrígidas (rodilla ~{kn_s}°): máxima elongación y demanda mecánica sobre Isquiosurales."
-                )
-        else:
-            prim_muscle = "Isquiosurales y Glúteo"
+    synergists_list = list(parsed.synergists)
+    if any(k in ex_id_l for k in ("romanian_deadlift", "deadlift", "peso muerto")):
+        kn_s = _sanitize_angle(parsed.knee_angle_bottom) or stretch_san.knee_angle
+        if kn_s is not None:
+            kn_s = max(105, min(180, kn_s))
+            stretch_san = stretch_san.model_copy(update={"knee_angle": kn_s})
+            if kn_s <= 152:
+                prim_muscle = "Glúteo Mayor"
+                if not any("isquio" in s.muscle_name.lower() or "femoral" in s.muscle_name.lower() for s in synergists_list):
+                    synergists_list.insert(0, SynergistItemSchema(muscle_name="Isquiosurales (Femoral)", effective_set_credit=0.55))
+                if "glúteo" not in lim_reason.lower() and "gluteo" not in lim_reason.lower():
+                    lim_reason = (
+                        f"Flexión notable de rodilla ({kn_s}°): acorta distalmente los isquiosurales y "
+                        f"desplaza la mayor demanda mecánica al Glúteo Mayor."
+                    )
+            else:
+                prim_muscle = "Isquiosurales (Femoral)"
+                if not any("glúteo" in s.muscle_name.lower() or "gluteo" in s.muscle_name.lower() for s in synergists_list):
+                    synergists_list.insert(0, SynergistItemSchema(muscle_name="Glúteo Mayor", effective_set_credit=0.55))
+                if "isquio" not in lim_reason.lower() and "femoral" not in lim_reason.lower():
+                    lim_reason = (
+                        f"Piernas semirrígidas (rodilla {kn_s}°): máxima elongación y demanda mecánica sobre Isquiosurales."
+                    )
 
     is_lower_hinge = any(
         k in ex_id_l
@@ -583,7 +589,7 @@ def analyze_technique_vlm(
     stretch_lever_norm = _normalize_lower_body_lever(parsed.stretch_lever, is_lower_hinge)
     peak_lever_norm = _normalize_lower_body_lever(parsed.peak_lever, is_lower_hinge)
 
-    cleaned_syns = _dedupe_synergists(prim_muscle, parsed.synergists)
+    cleaned_syns = _dedupe_synergists(prim_muscle, synergists_list)
     return parsed.model_copy(
         update={
             "stretch_alignment": stretch_san,

@@ -645,18 +645,32 @@ def compute_vbt_and_rom_metrics(
         r_rom = float(r.get("pca_rom", r.get("rom_px", 0.0)))
         r["rom_pct_of_rep1"] = round(100.0 * (r_rom / median_rom_px), 1)
 
-    # Perspective-invariant normalized velocity: v_norm_i = rel_rom_i / max(0.25, concentric_s)
+    # Perspective-invariant normalized velocity: v_norm_i = rel_rom_i / max(0.35, concentric_s)
     v_norms = [
-        (float(r.get("pca_rom", r.get("rom_px", 1.0))) / median_rom_px) / max(0.25, float(r.get("concentric_sec", 1.0)))
+        (float(r.get("pca_rom", r.get("rom_px", 1.0))) / median_rom_px) / max(0.35, float(r.get("concentric_sec", 1.0)))
         for r in repetitions_summary
     ]
-    rep_vels = [float(r.get("mean_concentric_vel", 0.0)) for r in repetitions_summary]
-    N = len(rep_vels)
+    N = len(v_norms)
+    if N >= 3:
+        early_med = max(1e-6, float(np.median(v_norms[: min(3, N)])))
+        v_norms_clean = [
+            (min(vn, 1.30 * early_med) if idx >= 3 else vn)
+            for idx, vn in enumerate(v_norms)
+        ]
+    else:
+        v_norms_clean = list(v_norms)
 
     if N >= 2:
-        v_best_norm = float(max(v_norms[0], v_norms[1])) if N >= 3 else float(v_norms[0])
+        v_best_norm = float(max(v_norms_clean[0], v_norms_clean[1])) if N >= 3 else float(v_norms_clean[0])
         rel_last = float(repetitions_summary[-1].get("pca_rom", repetitions_summary[-1].get("rom_px", 1.0))) / median_rom_px
-        v_last_norm = float(0.5 * (v_norms[-2] + v_norms[-1])) if (N >= 3 and rel_last < 0.80) else float(v_norms[-1])
+        if N >= 4:
+            v_last_norm = float(min(v_norms_clean[-1], v_norms_clean[-2])) if rel_last >= 0.80 else float(0.5 * (v_norms_clean[-2] + v_norms_clean[-1]))
+        else:
+            v_last_norm = float(0.5 * (v_norms_clean[-2] + v_norms_clean[-1])) if (N >= 3 and rel_last < 0.80) else float(v_norms_clean[-1])
+
+        rep_vels = [round(100.0 * vn / max(1e-6, v_best_norm), 1) for vn in v_norms_clean]
+        for idx_r, r in enumerate(repetitions_summary):
+            r["rel_vel_pct"] = rep_vels[idx_r]
 
         vel_rep1 = float(rep_vels[0])
         vel_rep2 = float(rep_vels[1])
@@ -670,13 +684,13 @@ def compute_vbt_and_rom_metrics(
         r1_conc = float(r1.get("concentric_sec", 1.0))
         last_conc = float(r_last_rep.get("concentric_sec", 1.0))
 
-        # Clamp velocity loss strictly to [0, 75] as single rounded integer source of truth
-        raw_vel_loss = float(np.clip((1.0 - (v_last_norm / max(1e-6, v_best_norm))) * 100.0, 0.0, 75.0))
+        # Clamp velocity loss strictly to [0, 70] as single rounded integer source of truth
+        raw_vel_loss = float(np.clip((1.0 - (v_last_norm / max(1e-6, v_best_norm))) * 100.0, 0.0, 70.0))
         vel_loss = int(round(raw_vel_loss))
 
         has_sustained_decel = False
         if N >= 3 and v_best_norm > 1e-4:
-            decel_flags = [bool((v_best_norm - vn) / v_best_norm > 0.35) for vn in v_norms[1:]]
+            decel_flags = [bool((v_best_norm - vn) / v_best_norm > 0.35) for vn in v_norms_clean[1:]]
             for k in range(len(decel_flags) - 1):
                 if decel_flags[k] and decel_flags[k + 1]:
                     has_sustained_decel = True
@@ -726,7 +740,9 @@ def compute_vbt_and_rom_metrics(
             "coach_verdict": vbt_verdict
         }
     else:
-        v_last = float(rep_vels[0])
+        if N == 1:
+            repetitions_summary[0]["rel_vel_pct"] = 100.0
+        v_last = 100.0 if N == 1 else 0.0
         exact_rir, exact_rpe, rir_str, status_text, vbt_proximity, vbt_verdict = calculate_vbt_rir_rpe(0.0)
         estimated_1rm_kg = None
         intensity_metrics = {
@@ -1722,6 +1738,7 @@ def apply_hybrid_rdl_lever_guard(
     is_standing_hip_hinge: bool,
     ex_combined: str,
     athlete_box: Optional[Dict[str, float]] = None,
+    knee_angle_bottom: Optional[int] = None,
 ) -> Any:
     """
     Hybrid ViTPose + VLM geometric guard for Brazo de Momento:
@@ -1790,6 +1807,18 @@ def apply_hybrid_rdl_lever_guard(
             d_hip_final = abs(int(lp.x) - int(hip_pt.x))
             d_knee_final = abs(int(lp.x) - int(knee_pt.x))
             tot_d = d_hip_final + d_knee_final
+            is_straight_legs = knee_angle_bottom is None or int(knee_angle_bottom) > 152
+            if tot_d > 0 and is_straight_legs and (100.0 * float(d_hip_final) / float(tot_d)) < 68.0:
+                body_dir = 1 if int(hip_pt.x) >= int(lp.x) else -1
+                target_d_hip = max(int(round(d_knee_final * 2.8)), d_knee_final + 160)
+                if athlete_box and "cx" in athlete_box and "bw" in athlete_box:
+                    rear_edge_x = int(round((float(athlete_box["cx"]) + body_dir * 0.38 * float(athlete_box["bw"])) * 1000.0))
+                    if abs(rear_edge_x - int(lp.x)) > target_d_hip:
+                        target_d_hip = abs(rear_edge_x - int(lp.x))
+                new_hx = max(20, min(980, int(lp.x) + body_dir * target_d_hip))
+                hip_pt = AnchorPointSchema(x=new_hx, y=min(int(hip_pt.y), int(knee_pt.y) - 40))
+                d_hip_final = abs(int(lp.x) - int(hip_pt.x))
+                tot_d = d_hip_final + d_knee_final
             if tot_d > 0:
                 hip_pct = round(100.0 * float(d_hip_final) / float(tot_d), 1)
                 knee_pct = round(100.0 - hip_pct, 1)
@@ -4462,9 +4491,11 @@ def process_kinematics(
             "rep_index": rep_idx,
             "start_time": round(t_start, 2),
             "start_sec": round(t_start, 3),
+            "valley_sec": round(t_inflect, 3),
             "inflection_time": round(t_inflect, 2),
             "inflection_sec": round(t_inflect, 3),
             "end_time": round(t_end, 2),
+            "end_sec": round(t_end, 3),
             "peak_sec": round(t_end, 3),
             "start_frame": start_frame,
             "bottom_frame": bottom_frame,
@@ -5122,6 +5153,7 @@ def process_kinematics(
 
         _box_s = athlete_boxes[f_stretch] if (athlete_boxes and f_stretch < len(athlete_boxes) and isinstance(athlete_boxes[f_stretch], dict)) else None
         _box_p = athlete_boxes[f_peak] if (athlete_boxes and f_peak < len(athlete_boxes) and isinstance(athlete_boxes[f_peak], dict)) else None
+        _kn_bot = _hybrid_tech_audit.knee_angle_bottom or _hybrid_tech_audit.stretch_alignment.knee_angle
         _guarded_stretch_lever = apply_hybrid_rdl_lever_guard(
             _hybrid_tech_audit.stretch_lever,
             f_stretch,
@@ -5129,6 +5161,7 @@ def process_kinematics(
             is_standing_hip_hinge,
             ex_combined,
             athlete_box=_box_s,
+            knee_angle_bottom=_kn_bot,
         )
         _guarded_peak_lever = apply_hybrid_rdl_lever_guard(
             _hybrid_tech_audit.peak_lever,

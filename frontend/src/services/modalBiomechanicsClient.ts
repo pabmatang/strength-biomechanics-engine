@@ -108,10 +108,13 @@ export interface RepetitionSummary {
   rep_index?: number;
   start_time: number;
   start_sec?: number;
+  valley_sec?: number;
   inflection_time: number;
   inflection_sec?: number;
   end_time: number;
+  end_sec?: number;
   peak_sec?: number;
+  rel_vel_pct?: number;
   eccentric_sec: number;
   pause_sec: number;
   concentric_sec: number;

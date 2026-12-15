@@ -277,6 +277,18 @@ def count_reps_sliding_window(
     high_max_i = 0
     high_max_v = float("-inf")
 
+    if len(norm_seg) >= 1:
+        init_n = min(5, len(norm_seg))
+        init_val = float(np.median(norm_seg[:init_n]))
+        if init_val >= 0.55:
+            state = "HIGH"
+            high_max_i = int(np.argmax(norm_seg[:init_n]))
+            high_max_v = float(norm_seg[high_max_i])
+        elif init_val <= 0.45:
+            state = "LOW"
+            low_min_i = int(np.argmin(norm_seg[:init_n]))
+            low_min_v = float(norm_seg[low_min_i])
+
     for i_seg, v_norm in enumerate(norm_seg):
         v = float(v_norm)
         if state is None:
@@ -350,9 +362,20 @@ def count_reps_sliding_window(
                             break
                 else:
                     sf = vf
+            # Trim idle standing time before actual descent (< 0.85 of peak-to-valley drop)
+            if sf < vf:
+                sf_val = float(pca_smooth[sf])
+                vf_val = float(pca_smooth[vf])
+                drop_span = sf_val - vf_val
+                if drop_span > 1e-6:
+                    onset_thresh = vf_val + 0.85 * drop_span
+                    for f_sc in range(vf - 1, sf - 1, -1):
+                        if float(pca_smooth[f_sc]) >= onset_thresh:
+                            sf = f_sc
+                            break
             ecc_dur = float(timestamps[vf] - timestamps[sf])
-            if ecc_dur > 7.5:
-                sf = max(sf, vf - int(round(4.0 * effective_fps)))
+            if ecc_dur > 5.0:
+                sf = max(sf, vf - int(round(4.5 * effective_fps)))
             cand_windows.append((sf, vf, pf, amp_rep, has_prev_peak))
 
     rep_windows: List[Tuple[int, int, int]] = []

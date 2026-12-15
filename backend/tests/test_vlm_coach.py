@@ -646,3 +646,123 @@ def test_hybrid_rdl_lever_guard_fixes_elbow_hip_drift_and_uses_vitpose_wrist():
     d_knee = abs(guarded.load_point.x - guarded.knee_joint.x)
     assert d_hip > d_knee
     assert guarded.moment_arm_split[0].pct >= 65.0
+
+
+def test_schmitt_trigger_standing_start_rep1_eccentric_trimmed_and_8_cycles():
+    from rep_counter import smooth_1d_savgol, count_reps_sliding_window
+
+    fps = 15.0
+    # 5.5s standing upright at 0.92, followed by 8 full 3.5s cycles -> total 33.5s
+    stand_n = int(round(5.5 * fps))
+    cycle_n = int(round(8 * 3.5 * fps))
+    n_frames = stand_n + cycle_n
+    timestamps = [i / fps for i in range(n_frames)]
+    sig = np.empty(n_frames, dtype=np.float64)
+    sig[:stand_n] = 0.92
+    for i in range(cycle_n):
+        t_c = i / fps
+        sig[stand_n + i] = 0.5 * (1.0 + np.cos(2.0 * np.pi * t_c / 3.5))
+
+    smoothed = smooth_1d_savgol(sig, fps, 0, n_frames - 1, person_present_mask=np.ones(n_frames, dtype=bool))
+    reps, _ = count_reps_sliding_window(
+        pca_smooth=smoothed,
+        timestamps=timestamps,
+        valid_start=0,
+        valid_end=n_frames - 1,
+        effective_fps=fps,
+        min_amp_floor=0.03,
+        person_present_mask=np.ones(n_frames, dtype=bool),
+        heavy_compound=True,
+    )
+    assert len(reps) == 8
+    sf0, vf0, pf0 = reps[0]
+    assert (timestamps[vf0] - timestamps[sf0]) < 4.5
+    for idx in range(len(reps) - 1):
+        assert timestamps[reps[idx][0]] < timestamps[reps[idx + 1][0]]
+
+
+def test_vbt_ignores_late_noise_spike_in_rep6_no_false_rir0():
+    # 7 reps: #1..#4 = 2.0s, #5 = 2.1s, #6 = 1.2s (noise spike!), #7 = 2.3s
+    con_durs = [2.0, 2.0, 2.0, 2.0, 2.1, 1.2, 2.3]
+    reps_in = [
+        {
+            "rep_number": i + 1,
+            "pca_rom": 1.0,
+            "rom_px": 100.0,
+            "concentric_sec": d,
+            "mean_concentric_vel": 48.2 if i == 5 else 24.0,
+            "start_time": i * 4.0,
+            "end_time": i * 4.0 + d,
+        }
+        for i, d in enumerate(con_durs)
+    ]
+    intensity, _, _ = main.compute_vbt_and_rom_metrics(
+        repetitions_summary=reps_in,
+        camera_plane="lateral_right",
+    )
+    assert 10 <= intensity["velocity_loss_pct"] <= 18
+    assert intensity["exact_rir"] >= 2.0
+    assert intensity["rep_velocities"][0] == 100.0
+    assert intensity["rep_velocities"][-1] < 92.0
+
+
+def test_rdl_strict_binary_separation_gluteo_vs_femoral():
+    from vlm_coach import analyze_technique_vlm
+
+    frames_rgb, _, _, _ = _make_synthetic_rdl_clip(n_frames=30, fps=15.0)
+    for kn_val, expected_prim, expected_syn in [
+        (140, "Glúteo Mayor", "isquio"),
+        (165, "Isquiosurales (Femoral)", "glúteo"),
+    ]:
+        payload = TechniqueAuditSchema(
+            knee_angle_bottom=kn_val,
+            stretch_alignment=FrameAlignmentEvalSchema(
+                status="optimal",
+                hip_angle=80,
+                knee_angle=kn_val,
+                torso_inclination=75,
+                clinical_note="Evaluación RDL.",
+            ),
+            peak_alignment=FrameAlignmentEvalSchema(
+                status="optimal",
+                hip_angle=176,
+                knee_angle=174,
+                torso_inclination=4,
+                clinical_note="Bloqueo.",
+            ),
+            stretch_lever=FrameLeverAnchorsSchema(
+                load_point=AnchorPointSchema(x=460, y=580),
+                hip_joint=AnchorPointSchema(x=610, y=540),
+                knee_joint=AnchorPointSchema(x=468, y=740),
+                tension_minimal=False,
+            ),
+            peak_lever=FrameLeverAnchorsSchema(
+                load_point=AnchorPointSchema(x=470, y=490),
+                hip_joint=AnchorPointSchema(x=472, y=540),
+                knee_joint=AnchorPointSchema(x=468, y=740),
+                tension_minimal=True,
+            ),
+            primary_muscle="Isquiosurales y Glúteo",  # generic wildcard must be overridden!
+            limiting_factor_reason="Patrón RDL.",
+            synergists=[SynergistItemSchema(muscle_name="Erectores Espinales", effective_set_credit=0.4)],
+            actionable_adjustments=["Controla la bajada."],
+            technique_cues=[],
+        )
+        mock_c = SimpleNamespace(
+            models=SimpleNamespace(generate_content=lambda **kw: SimpleNamespace(text=payload.model_dump_json()))
+        )
+        res = analyze_technique_vlm(
+            stretch_frame_rgb=frames_rgb[10],
+            peak_frame_rgb=frames_rgb[20],
+            context={
+                "exercise_name": "Peso Muerto Rumano",
+                "exercise_type": "romanian_deadlift",
+                "equipment": "free_weight",
+                "catalog_primary_muscle": "Isquiosurales (Femoral)",
+            },
+            api_key="dummy",
+            client=mock_c,
+        )
+        assert res.primary_muscle == expected_prim
+        assert any(expected_syn in s.muscle_name.lower() for s in res.synergists)
+        assert res.stretch_alignment.knee_angle == kn_val

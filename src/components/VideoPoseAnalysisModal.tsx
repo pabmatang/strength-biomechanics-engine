@@ -1386,6 +1386,12 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     }
   }, [isOpen, videoQueue?.job]);
 
+  // Ensure Brazo de Momento and Hitos Clave start collapsed whenever a new result loads
+  useEffect(() => {
+    setAccMomentOpen(false);
+    setAccCuesOpen(false);
+  }, [analysisData]);
+
   // Log telemetry pose audit
   useEffect(() => {
     if (analysisData?.debug_pose_audit) {
@@ -4842,7 +4848,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         type="button"
                         onClick={() => {
                           if (videoElementRef.current) {
-                            safeSeekVideo(rep.start_time);
+                            seekToRelative(rep.start_sec ?? rep.start_time ?? rep.valley_sec ?? 0);
                             videoElementRef.current.play().then(() => setIsVideoPlaying(true)).catch(() => {});
                           }
                         }}
@@ -4857,7 +4863,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               Concéntrico: <strong className="text-emerald-400">{rep.concentric_time_s ?? rep.concentric_sec}s</strong> · Excéntrico: <span className="text-slate-400">{rep.eccentric_time_s ?? rep.eccentric_sec}s</span>
                             </span>
                             <span className="text-[10px] text-slate-400 font-mono">
-                              Velocidad: <strong className="text-cyan-300">{rep.concentric_velocity_deg_s ? `${rep.concentric_velocity_deg_s}°/s` : '—'}</strong>
+                              Velocidad: <strong className="text-cyan-300">{rep.rel_vel_pct != null ? `${Math.round(rep.rel_vel_pct)}% vs pico` : rep.concentric_velocity_deg_s ? `${rep.concentric_velocity_deg_s}°/s` : '—'}</strong>
                               {rep.pause_time_s ? ` · Pausa: ${rep.pause_time_s}s` : ''}
                             </span>
                           </div>

@@ -268,5 +268,7 @@ describe('60s Sliding-Window Video Trimmer', () => {
     expect(modalSrc).toContain('const startAnalysisJob = async () =>');
     expect(modalSrc).toContain('if (!video) return;');
     expect(modalSrc).not.toContain('if (!canvas || !video) return;');
+    expect(modalSrc).toContain('seekToRelative(rep.start_sec ?? rep.start_time ?? rep.valley_sec ?? 0);');
+    expect(clampPlayerTimeToTrim(10 + 18.4, 10, 45, true)).toBeCloseTo(28.4, 2);
   });
 });
