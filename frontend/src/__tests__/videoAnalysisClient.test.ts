@@ -536,4 +536,133 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     expect(peakFrame?.clinical_note).toContain('90°');
     expect(peakFrame?.angles?.elbow).toBeUndefined();
   });
+
+  it('bicep_curl: selects real flexed contraction frame, runs /v1/verify-anchors and applies peak_corrections', async () => {
+    vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
+    vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
+
+    const frames: PoseLandmarkFrame[] = [];
+    for (let i = 0; i < 45; i++) {
+      const t = i / 15;
+      const wave = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 22));
+      // wave=0 -> wrist down (0.75, extended); wave=1 -> wrist up near shoulder (0.40, flexed)
+      const wy = 0.75 - wave * 0.35;
+      const wx = 0.48 + Math.sin(wave * Math.PI) * 0.14;
+      frames.push({
+        timeSec: t,
+        personPresent: true,
+        lockedSide: 'right',
+        joints: {
+          shoulder: { x: 0.45, y: 0.35, score: 0.95 },
+          elbow: { x: 0.45, y: 0.55, score: 0.95 },
+          wrist: { x: wx, y: wy, score: 0.95 },
+          hip: { x: 0.45, y: 0.70, score: 0.9 },
+          knee: { x: 0.45, y: 0.85, score: 0.9 },
+          ankle: { x: 0.45, y: 0.95, score: 0.9 },
+        },
+      });
+    }
+
+    mockRunLocalPoseExtraction.mockResolvedValue({
+      frames,
+      lockedSide: 'right',
+      delegateUsed: 'GPU',
+      decoderMode: 'webcodecs_8fps',
+      poseLatencyMs: 220,
+    });
+    mockBuildContactSheet.mockResolvedValue({
+      contactSheetBase64: 'ZmFrZV9zaGVldA==',
+      tileFrameIndices: [0, 4, 8, 11, 15, 19, 22, 26, 30, 34, 38, 42],
+      tileTimestampsSec: [0, 0.27, 0.53, 0.73, 1, 1.27, 1.47, 1.73, 2, 2.27, 2.53, 2.8],
+    });
+    mockExtractTightGrid.mockResolvedValue({
+      cleanHdBase64: 'ZmFrZV9oZA==',
+      gridBase64: 'ZmFrZV9ncmlk',
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+      mpWristCrop100: { x: 52, y: 40 },
+      imgW: 720,
+      imgH: 1280,
+    });
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/select-keyframes')) {
+          // Deliberately return an extended frame (tile 0 -> ~170°) for peak_tile_idx to test fallback
+          return new Response(
+            JSON.stringify({
+              data: {
+                scene_valid: true,
+                stretch_tile_idx: 0,
+                peak_tile_idx: 6, // tile 6 is frame 22 (~extended 170°)!
+                camera_view: 'lateral',
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 250,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/v1/analyze-technique')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                facing_direction: 'right',
+                occluded_parts: [],
+                visual_reasoning: 'Curl de bíceps con mancuernas.',
+                stretch_anchors: { load_point: { x: 48, y: 75 }, force_mode: 'gravity_vertical' },
+                peak_anchors: { load_point: { x: 52, y: 42 }, force_mode: 'gravity_vertical' },
+                angles: { stretch: { elbow_angle: 168 }, peak: { elbow_angle: 42 } },
+                alignment_status: { stretch: 'optimal', peak: 'optimal' },
+                clinical_notes: { stretch: 'Extensión controlada.', peak: 'Flexión máxima de bíceps.' },
+                primary_muscle: 'Bíceps Braquial',
+                synergists: [{ muscle_name: 'Braquial Anterior', effective_set_credit: 0.45 }],
+                cues: [],
+                moment_arm_applicable: true,
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 350,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              all_accurate: false,
+              correction_note: 'Ajustado agarre en contracción.',
+              stretch_corrections: {},
+              peak_corrections: { load_point: { x: 54, y: 40 } },
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 220,
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const res = await runHybridVideoAnalysis(
+      new Blob(['fake'], { type: 'video/mp4' }),
+      {
+        exerciseType: 'biceps_curl',
+        exerciseName: 'Curl de Bíceps con Mancuernas',
+        targetMuscle: 'Bíceps Braquial',
+        loadType: 'free_weight',
+      },
+      'test-biceps-curl',
+      { range: { startTime: 0, endTime: 3 }, videoUrl: 'blob:fake-curl' }
+    );
+
+    const peakFrame = res.alignment_frames?.find((f) => f.id === 'contraction');
+    expect(peakFrame?.angles?.elbow).toBeLessThan(70);
+    expect(res.stimulus_and_specificity?.limiting_factor?.muscle_name).toBe('Bíceps Braquial');
+    expect(res.debug_pose_audit?.agent_self_corrected).toBe(true);
+    expect(res.radiography?.peak_lever_anchors?.load_point.x).toBe(540);
+  });
 });

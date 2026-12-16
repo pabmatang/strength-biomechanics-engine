@@ -4,11 +4,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { AlignmentInspectModal } from '../components/AlignmentInspectModal';
 import { resolveUnifiedPrimaryMuscle } from '../components/VideoPoseAnalysisModal';
 import {
+  enforceCurlPhaseOrder,
   enforcePushPhaseOrder,
   mergeVerifiedVlmOverlay1000,
   resolveFrameValidity,
   sanitizeSpanishClinicalText,
+  selectCurlExtremesFromFrames,
 } from '../services/videoAnalysisClient';
+import { computePixelMomentArmMetrics } from '../services/geometryMath';
 import type { AlignmentFrame, BiomechanicsAnalysisResponse, LeverAnchorsData } from '../services/modalBiomechanicsClient';
 import type { PoseLandmarkFrame } from '../services/localRepCounter';
 
@@ -280,5 +283,60 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
       },
     };
     expect(resolveFrameValidity(emptyPose, {}, true, false)).toBe(false);
+  });
+
+  it('selectCurlExtremesFromFrames picks min elbow angle for contraction and enforceCurlPhaseOrder fixes inverted curls', () => {
+    const makeCurlFrame = (t: number, wristY: number, wristX: number): PoseLandmarkFrame => ({
+      timeSec: t,
+      personPresent: true,
+      lockedSide: 'right',
+      joints: {
+        shoulder: { x: 0.45, y: 0.35, score: 0.95 },
+        elbow: { x: 0.45, y: 0.55, score: 0.95 },
+        wrist: { x: wristX, y: wristY, score: 0.95 },
+        hip: { x: 0.45, y: 0.70, score: 0.9 },
+        knee: { x: 0.45, y: 0.85, score: 0.9 },
+        ankle: { x: 0.45, y: 0.95, score: 0.9 },
+      },
+    });
+
+    const frames: PoseLandmarkFrame[] = [
+      makeCurlFrame(0.0, 0.75, 0.46), // extended (~175°)
+      makeCurlFrame(0.5, 0.60, 0.58), // mid (~105°)
+      makeCurlFrame(1.0, 0.40, 0.52), // flexed (~40°) -> min elbow angle!
+      makeCurlFrame(1.5, 0.72, 0.47), // extended again
+    ];
+
+    const ext = selectCurlExtremesFromFrames(frames, 0, 3);
+    expect(ext.stretchIdx).toBe(0);
+    expect(ext.peakIdx).toBe(2);
+    expect(ext.minElbowDeg).toBeLessThan(60);
+    expect(ext.maxElbowDeg).toBeGreaterThan(150);
+
+    const swapped = enforceCurlPhaseOrder({
+      exerciseFamily: 'isolation_elbow',
+      isTriceps: false,
+      stretchElbowDeg: 45,
+      peakElbowDeg: 160,
+      stretch: { label: 'wrong_stretch' },
+      peak: { label: 'wrong_peak' },
+    });
+    expect(swapped.swapped).toBe(true);
+    expect(swapped.stretch.label).toBe('wrong_peak');
+    expect(swapped.peak.label).toBe('wrong_stretch');
+
+    const curlLever = computePixelMomentArmMetrics({
+      loadPoint: { x: 600, y: 550 },
+      forceOrigin: { x: 600, y: 1000 },
+      forceMode: 'gravity_vertical',
+      primaryJoint: { x: 450, y: 350 },
+      secondaryJoint: { x: 450, y: 550 },
+      exerciseFamily: 'isolation_elbow',
+      tensionMinimal: false,
+      isStretch: true,
+      imgW: 720,
+      imgH: 1280,
+    });
+    expect(curlLever.qualitativeLabel).toContain('Demanda de Codo (Bíceps)');
   });
 });

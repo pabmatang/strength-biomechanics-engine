@@ -305,6 +305,66 @@ export function enforcePushPhaseOrder<TStretch, TPeak>(params: {
   return { swapped: false, stretch: params.stretch, peak: params.peak };
 }
 
+export function enforceCurlPhaseOrder<TStretch, TPeak>(params: {
+  exerciseFamily: string;
+  isTriceps: boolean;
+  stretchElbowDeg: number | null | undefined;
+  peakElbowDeg: number | null | undefined;
+  stretch: TStretch;
+  peak: TPeak;
+}): { swapped: boolean; stretch: TStretch; peak: TPeak } {
+  if (
+    params.exerciseFamily !== 'isolation_elbow' ||
+    params.isTriceps ||
+    params.stretchElbowDeg === null ||
+    params.stretchElbowDeg === undefined ||
+    params.peakElbowDeg === null ||
+    params.peakElbowDeg === undefined
+  ) {
+    return { swapped: false, stretch: params.stretch, peak: params.peak };
+  }
+  // In a bicep curl: stretch = extended (larger elbow angle), peak = flexed (smaller elbow angle)
+  if (params.stretchElbowDeg < params.peakElbowDeg - 10) {
+    return {
+      swapped: true,
+      stretch: params.peak as unknown as TStretch,
+      peak: params.stretch as unknown as TPeak,
+    };
+  }
+  return { swapped: false, stretch: params.stretch, peak: params.peak };
+}
+
+export function selectCurlExtremesFromFrames(
+  frames: PoseLandmarkFrame[],
+  startIdx: number,
+  endIdx: number
+): { stretchIdx: number; peakIdx: number; maxElbowDeg: number; minElbowDeg: number } {
+  const lo = Math.max(0, startIdx);
+  const hi = Math.min(frames.length - 1, endIdx);
+  let stretchIdx = lo;
+  let peakIdx = lo;
+  let maxElbowDeg = -1;
+  let minElbowDeg = 999;
+
+  for (let i = lo; i <= hi; i++) {
+    const f = frames[i];
+    if (!f || !f.personPresent) continue;
+    const { shoulder, elbow, wrist } = f.joints;
+    if (shoulder.score < 0.35 || elbow.score < 0.35 || wrist.score < 0.35) continue;
+    const deg = computeAngleDeg(shoulder, elbow, wrist);
+    if (deg > maxElbowDeg) {
+      maxElbowDeg = deg;
+      stretchIdx = i;
+    }
+    if (deg < minElbowDeg) {
+      minElbowDeg = deg;
+      peakIdx = i;
+    }
+  }
+
+  return { stretchIdx, peakIdx, maxElbowDeg, minElbowDeg };
+}
+
 function syncClinicalNoteAngle(
   note: string,
   angles: Record<string, number>,
@@ -896,14 +956,35 @@ export async function runHybridVideoAnalysis(
       options?.perceivedRir
     );
 
+    const isTricepsIso = /tricep|tr[ií]ceps|pushdown|skull_crusher|franc[eé]s/i.test(
+      `${config.exerciseType} ${config.exerciseName || ''}`
+    );
     let defaultStretchIdx = 0;
     let defaultPeakIdx = Math.max(0, Math.floor(frames.length / 2));
+    let medRepStartIdx = 0;
+    let medRepEndIdx = Math.max(0, frames.length - 1);
     if (kin.repetitionsSummary.length > 0) {
       const medRep = kin.repetitionsSummary[Math.floor(kin.repetitionsSummary.length / 2)];
+      const repStartSec = Number(medRep.start_sec ?? 0);
       const stretchSec = Number(medRep.valley_sec ?? medRep.start_sec ?? 0);
-      const peakSec = Number(medRep.end_sec ?? stretchSec + 0.8);
+      const rawPeakSec = Number(medRep.end_sec ?? stretchSec + 0.8);
+      // For deadlift/squat, capture ascent/lockout slightly earlier (85% of concentric) before static pause
+      const peakSec =
+        exerciseFamily === 'hip_hinge' || exerciseFamily === 'squat'
+          ? stretchSec + 0.85 * Math.max(0.2, rawPeakSec - stretchSec)
+          : rawPeakSec;
+      medRepStartIdx = findClosestFrameIdx(timestamps, repStartSec);
+      medRepEndIdx = findClosestFrameIdx(timestamps, rawPeakSec);
       defaultStretchIdx = findClosestFrameIdx(timestamps, stretchSec);
       defaultPeakIdx = findClosestFrameIdx(timestamps, peakSec);
+
+      if (exerciseFamily === 'isolation_elbow' && !isTricepsIso) {
+        const curlExt = selectCurlExtremesFromFrames(frames, medRepStartIdx, medRepEndIdx);
+        if (curlExt.minElbowDeg < curlExt.maxElbowDeg - 15) {
+          defaultStretchIdx = curlExt.stretchIdx;
+          defaultPeakIdx = curlExt.peakIdx;
+        }
+      }
     }
 
     // 3. Contact Sheet 4x3 + POST /v1/select-keyframes
@@ -994,9 +1075,30 @@ export async function runHybridVideoAnalysis(
             stretchIdx = candStretch;
             peakIdx = candPeak;
           }
+        } else if (exerciseFamily === 'isolation_elbow' && !isTricepsIso && frames[candStretch] && frames[candPeak]) {
+          const sF = frames[candStretch].joints;
+          const pF = frames[candPeak].joints;
+          const sEl = computeAngleDeg(sF.shoulder, sF.elbow, sF.wrist);
+          const pEl = computeAngleDeg(pF.shoulder, pF.elbow, pF.wrist);
+          if (pEl > 105 || sEl < pEl + 15) {
+            const curlExt = selectCurlExtremesFromFrames(frames, medRepStartIdx, medRepEndIdx);
+            if (curlExt.minElbowDeg < curlExt.maxElbowDeg - 15) {
+              stretchIdx = curlExt.stretchIdx;
+              peakIdx = curlExt.peakIdx;
+            } else {
+              stretchIdx = defaultStretchIdx;
+              peakIdx = defaultPeakIdx;
+            }
+          } else {
+            stretchIdx = candStretch;
+            peakIdx = candPeak;
+          }
         } else {
           stretchIdx = candStretch;
-          peakIdx = candPeak;
+          peakIdx =
+            (exerciseFamily === 'hip_hinge' || exerciseFamily === 'squat') && candPeak > candStretch + 3
+              ? Math.max(candStretch + 2, candPeak - 1)
+              : candPeak;
         }
       } catch (err) {
         vlmError = err instanceof Error ? err.message : String(err);
@@ -1180,6 +1282,47 @@ export async function runHybridVideoAnalysis(
           angles: { stretch: pushOrder.stretch.angles, peak: pushOrder.peak.angles },
           alignment_status: { stretch: pushOrder.stretch.status, peak: pushOrder.peak.status },
           clinical_notes: { stretch: pushOrder.stretch.note, peak: pushOrder.peak.note },
+        };
+      }
+
+      const curlOrder = enforceCurlPhaseOrder({
+        exerciseFamily,
+        isTriceps: isTricepsIso,
+        stretchElbowDeg: techniqueResult.angles.stretch.elbow_angle,
+        peakElbowDeg: techniqueResult.angles.peak.elbow_angle,
+        stretch: {
+          idx: stretchIdx,
+          timeSec: stretchTimeSec,
+          visual: stretchVisual,
+          anchors: stretchAnchors100,
+          angles: techniqueResult.angles.stretch,
+          status: techniqueResult.alignment_status.stretch,
+          note: techniqueResult.clinical_notes.stretch,
+        },
+        peak: {
+          idx: peakIdx,
+          timeSec: peakTimeSec,
+          visual: peakVisual,
+          anchors: peakAnchors100,
+          angles: techniqueResult.angles.peak,
+          status: techniqueResult.alignment_status.peak,
+          note: techniqueResult.clinical_notes.peak,
+        },
+      });
+      if (curlOrder.swapped) {
+        stretchIdx = curlOrder.stretch.idx;
+        peakIdx = curlOrder.peak.idx;
+        stretchTimeSec = curlOrder.stretch.timeSec;
+        peakTimeSec = curlOrder.peak.timeSec;
+        stretchVisual = curlOrder.stretch.visual;
+        peakVisual = curlOrder.peak.visual;
+        stretchAnchors100 = curlOrder.stretch.anchors;
+        peakAnchors100 = curlOrder.peak.anchors;
+        techniqueResult = {
+          ...techniqueResult,
+          angles: { stretch: curlOrder.stretch.angles, peak: curlOrder.peak.angles },
+          alignment_status: { stretch: curlOrder.stretch.status, peak: curlOrder.peak.status },
+          clinical_notes: { stretch: curlOrder.stretch.note, peak: curlOrder.peak.note },
         };
       }
     }

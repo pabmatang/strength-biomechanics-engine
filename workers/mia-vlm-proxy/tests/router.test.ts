@@ -401,4 +401,65 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(abductor.synergists.filter((s) => s.muscle_name === 'Glúteo Mayor')).toHaveLength(1);
     expect(abductor.synergists.every((s) => (s.effective_set_credit ?? 0) < 1)).toBe(true);
   });
+
+  it('RDL with clear knee flexion (156°) does not classify as Isquiosurales (Femoral) and verify-anchors flags inconsistencies', async () => {
+    const rdl156 = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: null, shoulder_abduction: null, hip_angle: 75, knee_angle: 156, torso_inclination: 72, narrow_grip_detected: false },
+          peak: { elbow_angle: null, shoulder_abduction: null, hip_angle: 175, knee_angle: 174, torso_inclination: 4, narrow_grip_detected: false },
+        },
+        primary_muscle: 'Isquiosurales (Femoral)',
+      }),
+      'romanian_deadlift',
+      'Peso Muerto con Mancuernas'
+    );
+    expect(rdl156.primary_muscle).toBe('Glúteo Mayor');
+    expect(rdl156.primary_muscle).not.toBe('Isquiosurales (Femoral)');
+
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      all_accurate: false,
+                      correction_note: 'En 2. Contracción el codo estaba extendido; ajustada muñeca y codo.',
+                      stretch_corrections: {},
+                      peak_corrections: {
+                        wrist_joint: { x: 46, y: 34 },
+                        elbow_joint: { x: 48, y: 54 },
+                      },
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const req = new Request('https://mia-vlm-proxy.example.workers.dev/v1/verify-anchors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        combinedAnnotatedBase64: 'A'.repeat(64),
+        exerciseFamily: 'isolation_elbow',
+        facingDirection: 'right',
+        stretchAnchors: { elbow_joint: { x: 48, y: 54 } },
+        peakAnchors: { elbow_joint: { x: 48, y: 54 } },
+      }),
+    });
+    const resp = await workerHandler.fetch(req, { GEMINI_API_KEY: 'test-gemini' });
+    const json = (await resp.json()) as { data: { all_accurate: boolean; peak_corrections: Record<string, unknown> } };
+    expect(resp.status).toBe(200);
+    expect(json.data.all_accurate).toBe(false);
+    expect(json.data.peak_corrections.wrist_joint).toEqual({ x: 46, y: 34 });
+  });
 });

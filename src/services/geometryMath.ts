@@ -159,7 +159,14 @@ export function computePixelMomentArmMetrics(params: {
   const j2Name = isUpper ? 'Codo' : exerciseFamily === 'squat' ? 'Cadera' : 'Rodilla';
 
   let qualitativeLabel: string;
-  if (ratio >= 0.72) {
+  if (exerciseFamily === 'isolation_elbow') {
+    qualitativeLabel =
+      ratio <= 0.42
+        ? 'Demanda de Codo (Bíceps): Muy Alta · Estabilización de Hombro: Baja'
+        : ratio <= 0.58
+        ? 'Demanda de Codo (Bíceps): Alta · Estabilización de Hombro: Moderada'
+        : 'Demanda de Codo (Bíceps): Alta · Estabilización de Hombro: Controlada';
+  } else if (ratio >= 0.72) {
     qualitativeLabel = `Demanda de ${j1Name}: Muy Alta · Demanda de ${j2Name}: Baja`;
   } else if (ratio >= 0.58) {
     qualitativeLabel = `Demanda de ${j1Name}: Alta · Demanda de ${j2Name}: Moderada`;
