@@ -14,6 +14,20 @@ export const KeyframeSelectionSchema = z
     invalid_reason: z.string().nullable().optional().default(null),
     stretch_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
     peak_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
+    stretch_frame_valid: z.boolean().catch(true),
+    peak_frame_valid: z.boolean().catch(true),
+    alt_stretch_tile_idx: z.coerce
+      .number()
+      .transform((v) => Math.max(0, Math.min(11, Math.round(v))))
+      .nullable()
+      .optional()
+      .default(null),
+    alt_peak_tile_idx: z.coerce
+      .number()
+      .transform((v) => Math.max(0, Math.min(11, Math.round(v))))
+      .nullable()
+      .optional()
+      .default(null),
     camera_view: z
       .string()
       .optional()
@@ -95,6 +109,9 @@ export const TechniqueAuditSchema = z.object({
       return 'left';
     }),
   occluded_parts: z.array(z.string()).catch([]),
+  stretch_frame_valid: z.boolean().catch(true),
+  peak_frame_valid: z.boolean().catch(true),
+  phase_order_valid: z.boolean().catch(true),
   visual_reasoning: z.string().optional().default(''),
   stretch_anchors: FrameAnchors100Schema.catch({
     force_mode: 'gravity_vertical',
@@ -212,7 +229,20 @@ export function sanitizeSpanishClinicalText(text: string): string {
     .trim();
 }
 
+export const VerifyChecklistSchema = z
+  .object({
+    subject_present_both: z.boolean().catch(true),
+    phases_distinct_and_correct: z.boolean().catch(true),
+    joints_on_anatomy: z.boolean().catch(true),
+    force_line_coherent: z.boolean().catch(true),
+  })
+  .optional();
+
 export const VerifyAnchorsSchema = z.object({
+  checklist: VerifyChecklistSchema,
+  stretch_frame_valid: z.boolean().catch(true),
+  peak_frame_valid: z.boolean().catch(true),
+  phase_order_valid: z.boolean().catch(true),
   all_accurate: z.boolean().catch(true),
   correction_note: z
     .string()

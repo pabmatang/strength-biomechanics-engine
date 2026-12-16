@@ -48,6 +48,10 @@ export interface KeyframeSelectionApiResponse {
     invalid_reason?: string | null;
     stretch_tile_idx: number;
     peak_tile_idx: number;
+    stretch_frame_valid?: boolean;
+    peak_frame_valid?: boolean;
+    alt_stretch_tile_idx?: number | null;
+    alt_peak_tile_idx?: number | null;
     camera_view: 'lateral' | 'oblique' | 'frontal' | 'rear_oblique';
     audit?: string;
   };
@@ -84,6 +88,9 @@ export interface TechniqueAuditApiResponse {
   data: {
     facing_direction: 'left' | 'right' | 'front' | 'back';
     occluded_parts: string[];
+    stretch_frame_valid?: boolean;
+    peak_frame_valid?: boolean;
+    phase_order_valid?: boolean;
     visual_reasoning: string;
     stretch_anchors: FrameAnchors100;
     peak_anchors: FrameAnchors100;
@@ -138,6 +145,15 @@ export interface AnchorCorrections100 {
 
 export interface VerifyAnchorsApiResponse {
   data: {
+    checklist?: {
+      subject_present_both?: boolean;
+      phases_distinct_and_correct?: boolean;
+      joints_on_anatomy?: boolean;
+      force_line_coherent?: boolean;
+    };
+    stretch_frame_valid?: boolean;
+    peak_frame_valid?: boolean;
+    phase_order_valid?: boolean;
     all_accurate: boolean;
     correction_note: string;
     stretch_corrections?: AnchorCorrections100 | null;
@@ -215,12 +231,40 @@ export function findNearestReliableFrameIdx(
   return targetIdx;
 }
 
+export function resolveValidTileCandidate(
+  candIdx: number,
+  isValid: boolean | undefined,
+  altTileIdx: number | null | undefined,
+  tileFrameIndices: number[],
+  frames: PoseLandmarkFrame[],
+  isUpperBody: boolean,
+  fallbackIdx: number
+): number {
+  if (isValid !== false && isFrameSubjectReliable(frames[candIdx], isUpperBody)) {
+    return candIdx;
+  }
+  if (altTileIdx !== null && altTileIdx !== undefined) {
+    const altFrameIdx = tileFrameIndices[altTileIdx];
+    if (altFrameIdx !== undefined && isFrameSubjectReliable(frames[altFrameIdx], isUpperBody)) {
+      return altFrameIdx;
+    }
+  }
+  return findNearestReliableFrameIdx(
+    frames,
+    isValid === false ? fallbackIdx : candIdx,
+    isUpperBody,
+    frames.length
+  );
+}
+
 export function resolveFrameValidity(
   frame: PoseLandmarkFrame | undefined,
   overlay1000: Record<string, [number, number]>,
   isUpperBody: boolean,
-  vlmUsed: boolean
+  vlmUsed: boolean,
+  vlmFrameValid: boolean = true
 ): boolean {
+  if (!vlmFrameValid) return false;
   if (!frame || !frame.personPresent) {
     return vlmUsed && Object.keys(overlay1000).length >= 3;
   }
@@ -1036,10 +1080,29 @@ export async function runHybridVideoAnalysis(
         modelUsed = kfResp.modelUsed;
         fallbackErrors = kfResp.fallbackErrors || kfResp.fallbackChainErrors || [];
 
-        const candStretch =
+        const rawCandStretch =
           contactSheet.tileFrameIndices[kfResp.data.stretch_tile_idx] ?? defaultStretchIdx;
-        const candPeak =
+        const rawCandPeak =
           contactSheet.tileFrameIndices[kfResp.data.peak_tile_idx] ?? defaultPeakIdx;
+
+        const candStretch = resolveValidTileCandidate(
+          rawCandStretch,
+          kfResp.data.stretch_frame_valid,
+          kfResp.data.alt_stretch_tile_idx,
+          contactSheet.tileFrameIndices,
+          frames,
+          isUpperBody,
+          defaultStretchIdx
+        );
+        const candPeak = resolveValidTileCandidate(
+          rawCandPeak,
+          kfResp.data.peak_frame_valid,
+          kfResp.data.alt_peak_tile_idx,
+          contactSheet.tileFrameIndices,
+          frames,
+          isUpperBody,
+          defaultPeakIdx
+        );
 
         if (exerciseFamily === 'hip_thrust') {
           const sHipY = frames[candStretch]?.joints.hip.y ?? 0;
@@ -1156,14 +1219,16 @@ export async function runHybridVideoAnalysis(
       extractTightCroppedGridFrame(videoUrl, peakAbsSec, frames[peakIdx], exerciseFamily),
     ]);
 
-    // 5. POST /v1/analyze-technique + Draw -> Look -> Fix Loop (max 1 retry)
+    // 5. POST /v1/analyze-technique + 1-shot frame re-selection if VLM rejects frame + Verify Anchors
     let stretchAnchors100: FrameAnchors100 | null = null;
     let peakAnchors100: FrameAnchors100 | null = null;
+    let verifyStretchValid = true;
+    let verifyPeakValid = true;
 
     if (workerUrl && !vlmError) {
       try {
         onProgress?.('Analizando técnica y palancas (IA)', 86);
-        const techResp = await postWorkerJson<TechniqueAuditApiResponse>(
+        let techResp = await postWorkerJson<TechniqueAuditApiResponse>(
           `${workerUrl}/v1/analyze-technique`,
           clientToken,
           {
@@ -1181,6 +1246,74 @@ export async function runHybridVideoAnalysis(
           options?.signal
         );
 
+        // 1-shot re-selection if VLM flagged stretch or peak frame invalid
+        if (techResp.data.stretch_frame_valid === false || techResp.data.peak_frame_valid === false) {
+          let reselected = false;
+          if (techResp.data.stretch_frame_valid === false) {
+            const altIdx = findNearestReliableFrameIdx(
+              frames,
+              defaultStretchIdx !== stretchIdx ? defaultStretchIdx : Math.max(0, stretchIdx + 3),
+              isUpperBody,
+              frames.length
+            );
+            if (altIdx !== stretchIdx && isFrameSubjectReliable(frames[altIdx], isUpperBody)) {
+              stretchIdx = altIdx;
+              stretchAbsSec = timestamps[stretchIdx] ?? t0;
+              stretchTimeSec = Math.max(0, stretchAbsSec - t0);
+              stretchVisual = await extractTightCroppedGridFrame(
+                videoUrl,
+                stretchAbsSec,
+                frames[stretchIdx],
+                exerciseFamily
+              );
+              reselected = true;
+            }
+          }
+          if (techResp.data.peak_frame_valid === false) {
+            const altIdx =
+              exerciseFamily === 'isolation_elbow' && !isTricepsIso
+                ? selectCurlExtremesFromFrames(frames, 0, frames.length - 1).peakIdx
+                : findNearestReliableFrameIdx(
+                    frames,
+                    defaultPeakIdx !== peakIdx ? defaultPeakIdx : Math.min(frames.length - 1, peakIdx + 3),
+                    isUpperBody,
+                    frames.length
+                  );
+            if (altIdx !== peakIdx && isFrameSubjectReliable(frames[altIdx], isUpperBody)) {
+              peakIdx = altIdx;
+              peakAbsSec = timestamps[peakIdx] ?? t0 + duration * 0.5;
+              peakTimeSec = Math.max(0, peakAbsSec - t0);
+              peakVisual = await extractTightCroppedGridFrame(
+                videoUrl,
+                peakAbsSec,
+                frames[peakIdx],
+                exerciseFamily
+              );
+              reselected = true;
+            }
+          }
+          if (reselected) {
+            onProgress?.('Re-evaluando fotogramas más limpios', 89);
+            techResp = await postWorkerJson<TechniqueAuditApiResponse>(
+              `${workerUrl}/v1/analyze-technique`,
+              clientToken,
+              {
+                stretchGridBase64: stretchVisual.gridBase64,
+                peakGridBase64: peakVisual.gridBase64,
+                exerciseContext: {
+                  exerciseName: config.exerciseName || config.exerciseType,
+                  exerciseType: config.exerciseType,
+                  cameraView,
+                  stretchTimeSec,
+                  peakTimeSec,
+                },
+                kinematicsSummary: `${kin.totalReps} reps, tempo ${kin.avgTempoStr}, pérdida vel. ${kin.velocityLossPct}%, RIR ${kin.estimatedRir}`,
+              },
+              options?.signal
+            );
+          }
+        }
+
         vlmAnalyzeMs = techResp.latencyMs;
         techniqueResult = techResp.data;
         providerUsed = techResp.providerUsed;
@@ -1194,7 +1327,7 @@ export async function runHybridVideoAnalysis(
         stretchAnchors100 = { ...techniqueResult.stretch_anchors };
         peakAnchors100 = { ...techniqueResult.peak_anchors };
 
-        // Universal Visual Self-Verification (Draw -> Look -> Fix in 1 call for ALL exercises)
+        // Universal Visual Self-Verification (Draw -> Critica Dura -> Fix in 1 call for ALL exercises)
         try {
           onProgress?.('Autoverificando anclajes visuales', 93);
           const combinedSheetB64 = await renderCombinedVerificationSheet(
@@ -1219,7 +1352,14 @@ export async function runHybridVideoAnalysis(
           );
 
           vlmVerifyMs = verifyResp.latencyMs;
-          agentSelfCorrected = !verifyResp.data.all_accurate;
+          if (verifyResp.data.stretch_frame_valid === false) verifyStretchValid = false;
+          if (verifyResp.data.peak_frame_valid === false) verifyPeakValid = false;
+          agentSelfCorrected =
+            !verifyResp.data.all_accurate ||
+            verifyResp.data.checklist?.joints_on_anatomy === false ||
+            verifyResp.data.checklist?.force_line_coherent === false ||
+            verifyResp.data.checklist?.phases_distinct_and_correct === false ||
+            verifyResp.data.checklist?.subject_present_both === false;
           agentCorrectionNote = verifyResp.data.correction_note || null;
           if (verifyResp.data.stretch_corrections) {
             stretchAnchors100 = applyAnchorCorrections(
@@ -1379,17 +1519,24 @@ export async function runHybridVideoAnalysis(
       isUpperBody
     );
 
+    const vlmStretchValid =
+      (techniqueResult?.stretch_frame_valid ?? true) && verifyStretchValid;
+    const vlmPeakValid =
+      (techniqueResult?.peak_frame_valid ?? true) && verifyPeakValid;
+
     const stretchFrameValid = resolveFrameValidity(
       frames[stretchIdx],
       rawStretchOverlay1000,
       isUpperBody,
-      vlmUsed
+      vlmUsed,
+      vlmStretchValid
     );
     const peakFrameValid = resolveFrameValidity(
       frames[peakIdx],
       rawPeakOverlay1000,
       isUpperBody,
-      vlmUsed
+      vlmUsed,
+      vlmPeakValid
     );
 
     const stretchOverlay1000 = stretchFrameValid ? rawStretchOverlay1000 : {};
@@ -1423,9 +1570,18 @@ export async function runHybridVideoAnalysis(
     const isHipAbductor = /abduct|abducci[oó]n/i.test(
       `${config.exerciseType} ${config.exerciseName || ''}`
     );
+    const isLateralRaise = /lateral_raise|elevaci[oó]n lateral|elevaciones laterales/i.test(
+      `${config.exerciseType} ${config.exerciseName || ''}`
+    );
+    if (isLateralRaise && cameraView === 'rear_oblique') {
+      delete stretchAnglesArcs.angles.shoulder_abduction;
+      delete peakAnglesArcs.angles.shoulder_abduction;
+    }
     const abductorNoteSuffix =
       isHipAbductor && (cameraView === 'lateral' || cameraView === 'rear_oblique')
         ? ' (Ángulo orientativo en este plano lateral/lejano; prioriza el recorrido completo controlado de la máquina.)'
+        : isLateralRaise && (cameraView === 'lateral' || cameraView === 'rear_oblique')
+        ? ' (Plano lateral/trasero: lectura angular de abducción orientativa; prioriza la elevación controlada sin encoger trapecio.)'
         : '';
 
     const stretchClinicalNote = stretchFrameValid

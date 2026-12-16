@@ -462,4 +462,39 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(json.data.all_accurate).toBe(false);
     expect(json.data.peak_corrections.wrist_joint).toEqual({ x: 46, y: 34 });
   });
+
+  it('KeyframeSelectionSchema and VerifyAnchorsSchema support frame_valid, alt_tile_idx and 4-point checklist', () => {
+    const kf = KeyframeSelectionSchema.parse({
+      scene_valid: true,
+      stretch_tile_idx: 0,
+      peak_tile_idx: 6,
+      stretch_frame_valid: false,
+      peak_frame_valid: true,
+      alt_stretch_tile_idx: 3,
+      alt_peak_tile_idx: null,
+      camera_view: 'lateral',
+    });
+    expect(kf.stretch_frame_valid).toBe(false);
+    expect(kf.alt_stretch_tile_idx).toBe(3);
+
+    const ver = VerifyAnchorsSchema.parse({
+      checklist: {
+        subject_present_both: false,
+        phases_distinct_and_correct: true,
+        joints_on_anatomy: false,
+        force_line_coherent: true,
+      },
+      stretch_frame_valid: false,
+      peak_frame_valid: true,
+      phase_order_valid: true,
+      all_accurate: false,
+      correction_note: 'Sujeto ausente en estiramiento.',
+      stretch_corrections: {},
+      peak_corrections: { shoulder_joint: { x: 48, y: 36 } },
+    });
+    expect(ver.checklist?.subject_present_both).toBe(false);
+    expect(ver.stretch_frame_valid).toBe(false);
+    expect(ver.all_accurate).toBe(false);
+    expect(ver.peak_corrections.shoulder_joint).toEqual({ x: 48, y: 36 });
+  });
 });

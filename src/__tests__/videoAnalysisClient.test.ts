@@ -665,4 +665,128 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     expect(res.debug_pose_audit?.agent_self_corrected).toBe(true);
     expect(res.radiography?.peak_lever_anchors?.load_point.x).toBe(540);
   });
+
+  it('re-selects when VLM flags stretch_frame_valid=false and clears SVG/angles if frame remains invalid', async () => {
+    vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
+    vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
+
+    const frames = buildRdlFrames(45);
+    mockRunLocalPoseExtraction.mockResolvedValue({
+      frames,
+      lockedSide: 'right',
+      delegateUsed: 'GPU',
+      decoderMode: 'webcodecs_8fps',
+      poseLatencyMs: 200,
+    });
+    mockBuildContactSheet.mockResolvedValue({
+      contactSheetBase64: 'ZmFrZV9zaGVldA==',
+      tileFrameIndices: [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44],
+      tileTimestampsSec: [0, 0.27, 0.53, 0.8, 1.07, 1.33, 1.6, 1.87, 2.13, 2.4, 2.67, 2.93],
+    });
+    mockExtractTightGrid.mockResolvedValue({
+      cleanHdBase64: 'ZmFrZV9oZA==',
+      gridBase64: 'ZmFrZV9ncmlk',
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+      mpWristCrop100: null,
+      imgW: 720,
+      imgH: 1280,
+    });
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
+
+    let analyzeCount = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/select-keyframes')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                scene_valid: true,
+                stretch_tile_idx: 0,
+                peak_tile_idx: 6,
+                stretch_frame_valid: true,
+                peak_frame_valid: true,
+                camera_view: 'lateral',
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 200,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/v1/analyze-technique')) {
+          analyzeCount++;
+          return new Response(
+            JSON.stringify({
+              data: {
+                facing_direction: 'left',
+                occluded_parts: ['hip'],
+                stretch_frame_valid: false,
+                peak_frame_valid: true,
+                phase_order_valid: true,
+                visual_reasoning: 'Sujeto ausente o cortado en estiramiento.',
+                stretch_anchors: { load_point: { x: 50, y: 50 } },
+                peak_anchors: { load_point: { x: 50, y: 50 }, tension_minimal: true },
+                angles: { stretch: { hip_angle: 75, knee_angle: 150 }, peak: { hip_angle: 175, knee_angle: 175 } },
+                alignment_status: { stretch: 'caution', peak: 'optimal' },
+                clinical_notes: { stretch: 'Sujeto cortado.', peak: 'Bloqueo correcto.' },
+                primary_muscle: 'Glúteo Mayor',
+                synergists: [],
+                cues: [],
+                moment_arm_applicable: true,
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 300,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              checklist: {
+                subject_present_both: false,
+                phases_distinct_and_correct: true,
+                joints_on_anatomy: true,
+                force_line_coherent: true,
+              },
+              stretch_frame_valid: false,
+              peak_frame_valid: true,
+              phase_order_valid: true,
+              all_accurate: false,
+              correction_note: 'Fotograma de estiramiento sin sujeto claro.',
+              stretch_corrections: {},
+              peak_corrections: {},
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 200,
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const res = await runHybridVideoAnalysis(
+      new Blob(['fake'], { type: 'video/mp4' }),
+      {
+        exerciseType: 'romanian_deadlift',
+        exerciseName: 'Peso Muerto Rumano',
+        targetMuscle: 'Glúteo Mayor',
+        loadType: 'free_weight',
+      },
+      'test-invalid-frame',
+      { range: { startTime: 0, endTime: 3 }, videoUrl: 'blob:fake-inv' }
+    );
+
+    expect(analyzeCount).toBe(2); // 1 initial + 1 automatic re-selection retry
+    const stretchFrame = res.alignment_frames?.find((f) => f.id === 'stretch');
+    expect(stretchFrame?.frame_valid).toBe(false);
+    expect(stretchFrame?.angle_arcs).toEqual([]);
+    expect(stretchFrame?.joint_overlay).toEqual({});
+    expect(res.debug_pose_audit?.agent_self_corrected).toBe(true);
+  });
 });

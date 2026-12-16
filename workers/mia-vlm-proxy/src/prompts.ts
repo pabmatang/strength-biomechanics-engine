@@ -27,6 +27,9 @@ TAREA 2 — SELECCIÓN DE FOTOGRAMAS CLAVE (DEFINICIÓN INEQUÍVOCA POR PATRÓN)
   * Curl de Bíceps: codos MÁS FLEXIONADOS (antebrazo subido al máximo, ~35°–65°, NUNCA brazo estirado).
   * Bisagras / Piernas: extensión/acortamiento completo (en RDL/Peso Muerto elige el instante de llegada arriba/transición de bloqueo, antes de pausas estáticas largas; en Hip Thrust pelvis arriba).
 - "camera_view": ["lateral", "oblique", "frontal", "rear_oblique"].
+- VALIDACIÓN ESTRICTA DE PRESENCIA Y ENCUADRE POR FOTOGRAMA:
+  * Evalúa si en el tile elegido para "stretch_tile_idx" el atleta está claramente presente, centrado y con las articulaciones clave visibles ("stretch_frame_valid": true/false). Haz lo mismo para "peak_tile_idx" ("peak_frame_valid": true/false).
+  * Si un tile tiene el asiento vacío, está cortado o es una transición borrosa, busca otro tile más limpio en el Contact Sheet o indica un alternativo en "alt_stretch_tile_idx" / "alt_peak_tile_idx".
 - IDIOMA OBLIGATORIO: redacta "invalid_reason" y "audit" EXCLUSIVAMENTE en ESPAÑOL (prohibido el inglés).
 
 RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO:
@@ -35,6 +38,10 @@ RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO:
   "invalid_reason": null,
   "stretch_tile_idx": 3,
   "peak_tile_idx": 7,
+  "stretch_frame_valid": true,
+  "peak_frame_valid": true,
+  "alt_stretch_tile_idx": null,
+  "alt_peak_tile_idx": null,
   "camera_view": "lateral",
   "audit": "Repetición clara en plano lateral."
 }`;
@@ -58,7 +65,9 @@ Ejercicio: "${exerciseName}" (familia: "${exerciseType}", plano: "${cameraView}"
 ${kinematicsSummary ? `Resumen cinemático: ${kinematicsSummary}` : ''}
 
 REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
-0. IDIOMA OBLIGATORIO (100% ESPAÑOL): redacta TODOS los textos ("visual_reasoning", "clinical_notes", "cues", "moment_arm_assessment", "limiting_factor_reason", "actionable_adjustments") EXCLUSIVAMENTE en ESPAÑOL. Prohibido usar frases o palabras en inglés.
+0. IDIOMA Y CALIDAD DE FOTOGRAMA (OBLIGATORIO):
+   - Redacta TODOS los textos EXCLUSIVAMENTE en ESPAÑOL (prohibido el inglés).
+   - Evalúa PRIMERO "stretch_frame_valid" y "peak_frame_valid" (true SOLO si el atleta principal está claramente presente en ese fotograma con sus articulaciones clave visibles; false si es un asiento/máquina vacía, sujeto cortado o fuera de plano) y "phase_order_valid" (true si IMAGEN 1 es realmente mayor estiramiento y IMAGEN 2 mayor contracción/bloqueo; false si están invertidos o repetidos en la misma fase).
 1. Rellena PRIMERO "facing_direction", "occluded_parts" y "visual_reasoning" describiendo dónde cae cada punto en la cuadrícula 0..100.
 2. SEMILLAS DE REFERENCIA (letras S, E, W, H, K, A):
    - Las letras S (hombro), E (codo), W (muñeca/mano), H (cadera), K (rodilla), A (tobillo) muestran la estimación inicial de un detector automático. Úsalas como referencia visual en la cuadrícula 0..100: si una letra cae exactamente sobre la articulación real, conserva su posición; si está desplazada por ropa ancha, discos o la máquina, recolócala en las coordenadas exactas de la anatomía real.
@@ -81,7 +90,7 @@ REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
      * Agarre cerrado/neutro o codos pegados al torso (shoulder_abduction <= 48°, tracción hacia la cadera) -> "row_grip_profile": "close_lat", "primary_muscle": "Dorsal Ancho", synergists: "Espalda Alta (Trapecio y Romboides)", "Deltoides Posterior", "Flexores del Codo (Braquial y Bíceps)" y cues de extensión de hombro (codos hacia atrás y abajo pegados al costado).
      * Agarre abierto/prono o codos separados del torso (shoulder_abduction > 48°, tracción alta hacia el pecho) -> "row_grip_profile": "wide_upper_back", "primary_muscle": "Espalda Alta (Trapecio y Deltoides Posterior)", synergists: "Dorsal Ancho", "Flexores del Codo (Braquial y Bíceps)" y cues de abducción horizontal y retracción escapular.
    - Empujes: detecta agarre estrecho / colapso de antebrazos ("narrow_grip_detected": true) y desplaza carga hacia Tríceps. En press inclinado usa la subregión "Pectoral Mayor (Fibras Claviculares)".
-   - Aislamientos de codo ("biceps_curl", "triceps_extension") y hombro ("lateral_raise"): mantén el foco muscular coherente ("Bíceps Braquial", "Tríceps Braquial", "Deltoides Lateral") y en poleas alinea "force_origin" con la dirección real del cable. En elevaciones laterales en máquina, mide "shoulder_abduction" real según la elevación lateral del brazo (~75°–95° arriba, <30° abajo) y "elbow_angle" real.
+   - Aislamientos de codo ("biceps_curl", "triceps_extension") y hombro ("lateral_raise"): mantén el foco muscular coherente ("Bíceps Braquial", "Tríceps Braquial", "Deltoides Lateral") y en poleas alinea "force_origin" con la dirección real del cable. En elevaciones laterales en máquina desde plano lateral o trasero ("lateral", "rear_oblique"), trata con cautela la medición de abducción: si el brazo queda tapado o es difícil de medir con exactitud, prioriza un diagnóstico prudente y claro sin forzar lecturas dudosas.
    - Abductor de cadera ("hip_abduction"): "primary_muscle": "Glúteo Medio" e incluye SIEMPRE "Glúteo Mayor" y "Tensor de la Fascia Lata (TFL)" entre los sinergistas. Si el plano es lateral o lejano y no se ve nítida la pierna activa, indica que el ángulo es orientativo y prioriza el recorrido de la máquina.
    - Material visible: habla de "la barra", "mancuernas" o "máquina" según lo que veas en las fotos.
 
@@ -89,6 +98,9 @@ RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO EN ESTE ORDEN EXACTO DE CAMPOS:
 {
   "facing_direction": "left",
   "occluded_parts": [],
+  "stretch_frame_valid": true,
+  "peak_frame_valid": true,
+  "phase_order_valid": true,
   "visual_reasoning": "Mira a la izquierda; barra/manos en X=42, Y=66; trocánter/cadera trasera en X=66, Y=46; rodilla en X=50, Y=70.",
   "stretch_anchors": {
     "force_mode": "gravity_vertical",
@@ -153,20 +165,32 @@ export function buildVerifyAnchorsPrompt(params: {
   stretchAnchorsJson: string;
   peakAnchorsJson: string;
 }): string {
-  return `Eres un auditor visual de biomecánica. Revisa los marcadores ya dibujados en A: ESTIRAMIENTO (mitad izquierda) y B: BLOQUEO (mitad derecha) sobre sus cuadrículas 0..100 independientes (ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}"):
-1. PRESENCIA Y FASE REAL: ¿Está el sujeto presente y bien encuadrado en ambos fotogramas (A y B)? ¿Corresponde realmente cada imagen a su fase (ej. en curl de bíceps, B debe mostrar el codo flexionado; en elevaciones laterales, B debe mostrar el brazo elevado lateralmente; en peso muerto, A muestra el fondo y B la transición/bloqueo)?
-2. PRECISIÓN ANATÓMICA: ¿Cada punto del esqueleto (S=hombro, E=codo, W=muñeca, H=cadera, K=rodilla, A=tobillo) cae exactamente sobre su centro anatómico real y coincide con la postura visible (sin colapsar ni solaparse, ni sobre ropa flotante, el fondo o un disco)? En Hip Thrust, ancla hip_joint (H) exactamente en el trocánter mayor y knee_joint (K) en el centro de la rótula de la pierna cercana. En Peso Muerto, verifica que K refleja la flexión real de la rodilla respecto al fémur y la tibia.
-3. VECTOR DE FUERZA: ¿Está "load_point" sobre las manos/agarre y la línea amarilla discontinua ("force_line") sigue la dirección REAL de resistencia de la máquina/polea (perpendicular 90° al brazo metálico de palanca, nunca vertical arbitraria ni siguiendo el poste metálico al suelo) o la gravedad vertical en peso libre?
-4. REGLA ESTRICTA: Si detectas CUALQUIER inconsistencia visual evidente en fase, articulación o línea de fuerza, DEBES marcar "all_accurate": false y devolver las coordenadas corregidas en stretch_corrections / peak_corrections (no apruebes por defecto).
-5. IDIOMA: escribe "correction_note" exclusivamente en ESPAÑOL.
+  return `Eres un auditor visual EXIGENTE y CRÍTICO de biomecánica (NO apruebes por defecto). Revisa punto por punto los marcadores dibujados en A: ESTIRAMIENTO (mitad izquierda) y B: BLOQUEO (mitad derecha) sobre sus cuadrículas 0..100 independientes (ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}"):
+
+CHECKLIST OBLIGATORIO (evalúa cada punto con rigor):
+1. subject_present_both: ¿Está el sujeto principal claramente presente y bien encuadrado en AMBOS fotogramas (A y B)? Si en A o B el asiento/máquina está vacío o el atleta fuera de plano, marca "stretch_frame_valid": false o "peak_frame_valid": false y "all_accurate": false.
+2. phases_distinct_and_correct: ¿Muestra A realmente mayor estiramiento y B mayor contracción/bloqueo (distintos entre sí)? Ej.: en curl de bíceps, B debe mostrar el codo claramente flexionado; en empujes, A codos flexionados y B extendidos; en peso muerto, A fondo y B ascenso/bloqueo. Si están invertidos o repetidos, marca "phase_order_valid": false y "all_accurate": false.
+3. joints_on_anatomy: ¿Cae cada punto (S=hombro, E=codo, W=muñeca, H=cadera, K=rodilla, A=tobillo) exactamente sobre la anatomía real (nunca sobre el aire, respaldo, pesas o ropa suelta)? En Hip Thrust ancla H en el trocánter mayor y K en la rótula cercana; en Peso Muerto K refleja la flexión real de rodilla.
+4. force_line_coherent: ¿Está "load_point" sobre las manos/agarre y la línea amarilla ("force_line") sigue la dirección REAL de resistencia (perpendicular 90° al brazo metálico en máquinas de palanca, dirección del cable en poleas, o vertical en peso libre — nunca una línea plana o desconectada)?
+
+REGLA CRÍTICA: Si detectas CUALQUIER fallo en alguno de los 4 puntos, pon "all_accurate": false, explica el fallo concreto en ESPAÑOL en "correction_note" y devuelve las coordenadas corregidas en stretch_corrections / peak_corrections.
 
 Coordenadas actuales A (stretch): ${params.stretchAnchorsJson}
 Coordenadas actuales B (peak): ${params.peakAnchorsJson}
 
-Devuelve JSON estricto indicando SOLO los puntos a mover en 0..100 (si todo es preciso, deja stretch_corrections y peak_corrections vacíos {} y "all_accurate": true):
+Devuelve JSON estricto:
 {
+  "checklist": {
+    "subject_present_both": true,
+    "phases_distinct_and_correct": true,
+    "joints_on_anatomy": false,
+    "force_line_coherent": true
+  },
+  "stretch_frame_valid": true,
+  "peak_frame_valid": true,
+  "phase_order_valid": true,
   "all_accurate": false,
-  "correction_note": "Ajustado S al hombro cercano y force_origin hacia la polea.",
+  "correction_note": "Ajustado S al hombro cercano y force_origin hacia la resistencia real.",
   "stretch_corrections": {
     "shoulder_joint": { "x": 58, "y": 32 }
   },
