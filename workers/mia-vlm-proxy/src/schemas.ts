@@ -246,18 +246,17 @@ function dedupeSynergists(
   synergists: Array<z.infer<typeof SynergistItemSchema>>
 ) {
   const primL = (primaryMuscle || '').trim().toLowerCase();
-  const tokens = primL
-    .replace(/[()]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 4);
   const out: Array<z.infer<typeof SynergistItemSchema>> = [];
   const seen = new Set<string>();
   for (const syn of synergists) {
     const nameL = syn.muscle_name.trim().toLowerCase();
-    if (!nameL || nameL === primL || tokens.some((tok) => nameL.includes(tok))) continue;
+    if (!nameL || nameL === primL || (primL.length >= 5 && (nameL.includes(primL) || primL.includes(nameL)))) continue;
     if (seen.has(nameL)) continue;
     seen.add(nameL);
-    out.push(syn);
+    out.push({
+      ...syn,
+      effective_set_credit: Math.min(0.95, Math.max(0.05, syn.effective_set_credit ?? 0.35)),
+    });
   }
   return out;
 }
@@ -269,6 +268,10 @@ export function applyClinicalRulesPostProcess(
 ): TechniqueAudit {
   const ex = `${exerciseType} ${exerciseName}`.toLowerCase();
   const isHipThrust = /hip_thrust|hip thrust|glute_bridge|puente/.test(ex);
+  const isHipAbductor = /abduct|abducci[oó]n/.test(ex);
+  const isBicepsCurl = (/bicep|b[ií]ceps|curl/.test(ex)) && !/leg_curl|femoral/.test(ex);
+  const isTricepsIso = /tricep|tr[ií]ceps|pushdown|skull_crusher|franc[eé]s/.test(ex);
+  const isLateralRaise = /lateral_raise|elevaci[oó]n lateral|elevaciones laterales/.test(ex);
   const isConventionalDeadlift =
     (/\bdeadlift\b|peso muerto convencional/.test(ex) && !/romanian|rumano|rdl/.test(ex)) ||
     exerciseType.trim().toLowerCase() === 'deadlift';
@@ -488,6 +491,41 @@ export function applyClinicalRulesPostProcess(
         limReason =
           'Agarre abierto/prono con codos separados del torso (abducción horizontal): máxima demanda mecánica en Espalda Alta (Trapecio y Deltoides Posterior).';
       }
+    }
+  } else if (isHipAbductor) {
+    primMuscle = 'Glúteo Medio';
+    if (!syns.some((s) => /gl[uú]teo\s*mayor/i.test(s.muscle_name))) {
+      syns.unshift({
+        muscle_name: 'Glúteo Mayor',
+        effective_set_credit: 0.45,
+        reason: 'Contribuye en la abducción y estabilización de la cadera.',
+      });
+    }
+    if (!syns.some((s) => /tensor|tfl/i.test(s.muscle_name))) {
+      syns.push({
+        muscle_name: 'Tensor de la Fascia Lata (TFL)',
+        effective_set_credit: 0.35,
+        reason: 'Asiste en la abducción de cadera.',
+      });
+    }
+    if (!/gl[uú]teo/i.test(limReason)) {
+      limReason =
+        'Abducción de cadera contra resistencia: demanda principal en Glúteo Medio con participación relevante de Glúteo Mayor y TFL.';
+    }
+  } else if (isBicepsCurl) {
+    primMuscle = 'Bíceps Braquial';
+    if (!syns.some((s) => /braquial/i.test(s.muscle_name))) {
+      syns.unshift({ muscle_name: 'Braquial Anterior', effective_set_credit: 0.45 });
+    }
+    if (!syns.some((s) => /braquiorradial|antebrazo/i.test(s.muscle_name))) {
+      syns.push({ muscle_name: 'Braquiorradial / Antebrazos', effective_set_credit: 0.3 });
+    }
+  } else if (isTricepsIso) {
+    primMuscle = 'Tríceps Braquial';
+  } else if (isLateralRaise) {
+    primMuscle = 'Deltoides Lateral';
+    if (!syns.some((s) => /trapecio/i.test(s.muscle_name))) {
+      syns.push({ muscle_name: 'Trapecio Superior', effective_set_credit: 0.35 });
     }
   }
 

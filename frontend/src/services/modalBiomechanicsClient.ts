@@ -341,6 +341,7 @@ export interface AlignmentFrame {
   img_w?: number;
   img_h?: number;
   agent_verified?: boolean;
+  frame_valid?: boolean;
 }
 
 export interface PipelineTimings {
@@ -511,6 +512,7 @@ export interface BiomechanicsAnalysisOptions {
     endTime: number;
   };
   onProgress?: (stage: string, progress: number) => void;
+  perceivedRir?: number | null;
 }
 
 export function getBiomechanicsCacheKey(

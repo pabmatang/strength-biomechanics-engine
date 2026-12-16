@@ -182,6 +182,52 @@ function clamp100(v: number): number {
   return Math.max(0, Math.min(100, Number(v.toFixed(1))));
 }
 
+export function isFrameSubjectReliable(
+  frame: PoseLandmarkFrame | undefined,
+  isUpperBody: boolean
+): boolean {
+  if (!frame || !frame.personPresent) return false;
+  const keys = isUpperBody
+    ? (['shoulder', 'elbow', 'wrist'] as const)
+    : (['hip', 'knee', 'ankle'] as const);
+  let visibleCount = 0;
+  for (const k of keys) {
+    if ((frame.joints[k]?.score ?? 0) >= 0.40) visibleCount++;
+  }
+  return visibleCount >= 2;
+}
+
+export function findNearestReliableFrameIdx(
+  frames: PoseLandmarkFrame[],
+  targetIdx: number,
+  isUpperBody: boolean,
+  maxRadius: number = 8
+): number {
+  if (isFrameSubjectReliable(frames[targetIdx], isUpperBody)) return targetIdx;
+  for (let d = 1; d <= maxRadius; d++) {
+    if (targetIdx - d >= 0 && isFrameSubjectReliable(frames[targetIdx - d], isUpperBody)) {
+      return targetIdx - d;
+    }
+    if (targetIdx + d < frames.length && isFrameSubjectReliable(frames[targetIdx + d], isUpperBody)) {
+      return targetIdx + d;
+    }
+  }
+  return targetIdx;
+}
+
+export function resolveFrameValidity(
+  frame: PoseLandmarkFrame | undefined,
+  overlay1000: Record<string, [number, number]>,
+  isUpperBody: boolean,
+  vlmUsed: boolean
+): boolean {
+  if (!frame || !frame.personPresent) {
+    return vlmUsed && Object.keys(overlay1000).length >= 3;
+  }
+  if (isFrameSubjectReliable(frame, isUpperBody)) return true;
+  return vlmUsed && Object.keys(overlay1000).length >= 2;
+}
+
 export function mergeVerifiedVlmOverlay1000(
   frame: PoseLandmarkFrame | undefined,
   leverAnchors: LeverAnchorsData | null,
@@ -843,7 +889,12 @@ export async function runHybridVideoAnalysis(
 
     // 2. Local Schmitt Trigger + Scientific VBT
     onProgress?.('Calculando cinemática VBT', 60);
-    const kin = computeLocalKinematicsAndVbt(frames, config.exerciseType, config.exerciseName);
+    const kin = computeLocalKinematicsAndVbt(
+      frames,
+      config.exerciseType,
+      config.exerciseName,
+      options?.perceivedRir
+    );
 
     let defaultStretchIdx = 0;
     let defaultPeakIdx = Math.max(0, Math.floor(frames.length / 2));
@@ -986,6 +1037,10 @@ export async function runHybridVideoAnalysis(
         },
       };
     }
+
+    // Snap to nearest reliable frame if target frame lacks subject presence
+    stretchIdx = findNearestReliableFrameIdx(frames, stretchIdx, isUpperBody);
+    peakIdx = findNearestReliableFrameIdx(frames, peakIdx, isUpperBody);
 
     // 4. Tight Crop + 10x10 Set-of-Mark Grid Extraction
     onProgress?.('Preparando recortes de alta precisión', 78);
@@ -1170,59 +1225,108 @@ export async function runHybridVideoAnalysis(
       peakLeverAnchors.secondary_foot = peakQual.secondaryFoot;
     }
 
-    const stretchOverlay1000 = mergeVerifiedVlmOverlay1000(
+    const rawStretchOverlay1000 = mergeVerifiedVlmOverlay1000(
       frames[stretchIdx],
       stretchLeverAnchors,
       isUpperBody
     );
-    const peakOverlay1000 = mergeVerifiedVlmOverlay1000(
+    const rawPeakOverlay1000 = mergeVerifiedVlmOverlay1000(
       frames[peakIdx],
       peakLeverAnchors,
       isUpperBody
     );
+
+    const stretchFrameValid = resolveFrameValidity(
+      frames[stretchIdx],
+      rawStretchOverlay1000,
+      isUpperBody,
+      vlmUsed
+    );
+    const peakFrameValid = resolveFrameValidity(
+      frames[peakIdx],
+      rawPeakOverlay1000,
+      isUpperBody,
+      vlmUsed
+    );
+
+    const stretchOverlay1000 = stretchFrameValid ? rawStretchOverlay1000 : {};
+    const peakOverlay1000 = peakFrameValid ? rawPeakOverlay1000 : {};
     const stretchJointOverlay = overlay1000ToUnit(stretchOverlay1000);
     const peakJointOverlay = overlay1000ToUnit(peakOverlay1000);
 
-    const stretchAnglesArcs = buildFrameAnglesAndArcs(
-      frames[stretchIdx],
-      stretchOverlay1000,
-      techniqueResult?.angles.stretch,
-      isUpperBody,
-      stretchVisual.imgW,
-      stretchVisual.imgH,
-      cameraView
-    );
-    const peakAnglesArcs = buildFrameAnglesAndArcs(
-      frames[peakIdx],
-      peakOverlay1000,
-      techniqueResult?.angles.peak,
-      isUpperBody,
-      peakVisual.imgW,
-      peakVisual.imgH,
-      cameraView
-    );
+    const stretchAnglesArcs = stretchFrameValid
+      ? buildFrameAnglesAndArcs(
+          frames[stretchIdx],
+          stretchOverlay1000,
+          techniqueResult?.angles.stretch,
+          isUpperBody,
+          stretchVisual.imgW,
+          stretchVisual.imgH,
+          cameraView
+        )
+      : { angles: {}, arcs: [] };
+    const peakAnglesArcs = peakFrameValid
+      ? buildFrameAnglesAndArcs(
+          frames[peakIdx],
+          peakOverlay1000,
+          techniqueResult?.angles.peak,
+          isUpperBody,
+          peakVisual.imgW,
+          peakVisual.imgH,
+          cameraView
+        )
+      : { angles: {}, arcs: [] };
 
-    const stretchClinicalNote = syncClinicalNoteAngle(
-      techniqueResult?.clinical_notes.stretch || 'Posición de máximo estiramiento registrada.',
-      stretchAnglesArcs.angles,
-      techniqueResult?.angles.stretch
+    const isHipAbductor = /abduct|abducci[oó]n/i.test(
+      `${config.exerciseType} ${config.exerciseName || ''}`
     );
-    const peakClinicalNote = syncClinicalNoteAngle(
-      techniqueResult?.clinical_notes.peak || 'Posición de contracción / bloqueo registrada.',
-      peakAnglesArcs.angles,
-      techniqueResult?.angles.peak
-    );
+    const abductorNoteSuffix =
+      isHipAbductor && (cameraView === 'lateral' || cameraView === 'rear_oblique')
+        ? ' (Ángulo orientativo en este plano lateral/lejano; prioriza el recorrido completo controlado de la máquina.)'
+        : '';
+
+    const stretchClinicalNote = stretchFrameValid
+      ? `${syncClinicalNoteAngle(
+          techniqueResult?.clinical_notes.stretch || 'Posición de máximo estiramiento registrada.',
+          stretchAnglesArcs.angles,
+          techniqueResult?.angles.stretch
+        )}${abductorNoteSuffix}`
+      : 'No se detecta con nitidez al atleta en este fotograma (asiento vacío u oclusión severa).';
+    const peakClinicalNote = peakFrameValid
+      ? `${syncClinicalNoteAngle(
+          techniqueResult?.clinical_notes.peak || 'Posición de contracción / bloqueo registrada.',
+          peakAnglesArcs.angles,
+          techniqueResult?.angles.peak
+        )}${abductorNoteSuffix}`
+      : 'No se detecta con nitidez al atleta en este fotograma (asiento vacío u oclusión severa).';
 
     const momentArmApplicable =
       techniqueResult?.moment_arm_applicable ?? exerciseFamily !== 'hip_thrust';
 
     const primaryMuscle = techniqueResult?.primary_muscle || config.targetMuscle;
-    const synergists: SynergistMuscle[] = (techniqueResult?.synergists || []).map((s, idx) => ({
-      muscle_id: s.muscle_name.toLowerCase().replace(/[^a-z0-9]+/g, '_') || `synergist_${idx}`,
-      muscle_name: s.muscle_name,
-      effective_set_credit: s.effective_set_credit ?? 0.35,
-      reason: s.reason || undefined,
-    }));
+    const primL = primaryMuscle.trim().toLowerCase();
+    const seenSyn = new Set<string>();
+    const synergists: SynergistMuscle[] = [];
+    for (let idx = 0; idx < (techniqueResult?.synergists || []).length; idx++) {
+      const s = techniqueResult!.synergists[idx];
+      const nameL = (s.muscle_name || '').trim().toLowerCase();
+      if (!nameL || nameL === primL || seenSyn.has(nameL)) continue;
+      seenSyn.add(nameL);
+      synergists.push({
+        muscle_id: nameL.replace(/[^a-z0-9]+/g, '_') || `synergist_${idx}`,
+        muscle_name: s.muscle_name,
+        effective_set_credit: Math.min(0.95, Math.max(0.05, s.effective_set_credit ?? 0.35)),
+        reason: s.reason || undefined,
+      });
+    }
+    if (isHipAbductor && !synergists.some((s) => /gl[uú]teo\s*mayor/i.test(s.muscle_name))) {
+      synergists.unshift({
+        muscle_id: 'gluteo_mayor',
+        muscle_name: 'Glúteo Mayor',
+        effective_set_credit: 0.45,
+        reason: 'Asiste en la abducción y rotación externa de cadera junto al Glúteo Medio.',
+      });
+    }
 
     const stretchLabel =
       exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow'
@@ -1244,6 +1348,7 @@ export async function runHybridVideoAnalysis(
         img_w: stretchVisual.imgW,
         img_h: stretchVisual.imgH,
         agent_verified: vlmVerifyMs > 0,
+        frame_valid: stretchFrameValid,
         joints: stretchJointOverlay,
         joint_overlay: stretchOverlay1000,
         angle_arcs: stretchAnglesArcs.arcs,
@@ -1261,6 +1366,7 @@ export async function runHybridVideoAnalysis(
         img_w: peakVisual.imgW,
         img_h: peakVisual.imgH,
         agent_verified: vlmVerifyMs > 0,
+        frame_valid: peakFrameValid,
         joints: peakJointOverlay,
         joint_overlay: peakOverlay1000,
         angle_arcs: peakAnglesArcs.arcs,

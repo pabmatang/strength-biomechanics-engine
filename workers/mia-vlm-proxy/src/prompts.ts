@@ -78,7 +78,9 @@ REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
    - Otros remos ("row_machine", "seated_row", "cable_row", "dumbbell_row"): rellena "row_grip_profile": "close_lat" | "wide_upper_back" evaluando el agarre y la abducción real del húmero en 2. Contracción (con apoyo de pecho NO felicites por "torso estable"):
      * Agarre cerrado/neutro o codos pegados al torso (shoulder_abduction <= 48°, tracción hacia la cadera) -> "row_grip_profile": "close_lat", "primary_muscle": "Dorsal Ancho", synergists: "Espalda Alta (Trapecio y Romboides)", "Deltoides Posterior", "Flexores del Codo (Braquial y Bíceps)" y cues de extensión de hombro (codos hacia atrás y abajo pegados al costado).
      * Agarre abierto/prono o codos separados del torso (shoulder_abduction > 48°, tracción alta hacia el pecho) -> "row_grip_profile": "wide_upper_back", "primary_muscle": "Espalda Alta (Trapecio y Deltoides Posterior)", synergists: "Dorsal Ancho", "Flexores del Codo (Braquial y Bíceps)" y cues de abducción horizontal y retracción escapular.
-   - Empujes: detecta agarre estrecho / colapso de antebrazos ("narrow_grip_detected": true) y desplaza carga hacia Tríceps.
+   - Empujes: detecta agarre estrecho / colapso de antebrazos ("narrow_grip_detected": true) y desplaza carga hacia Tríceps. En press inclinado usa la subregión "Pectoral Mayor (Fibras Claviculares)".
+   - Aislamientos de codo ("biceps_curl", "triceps_extension") y hombro ("lateral_raise"): mantén el foco muscular coherente ("Bíceps Braquial", "Tríceps Braquial", "Deltoides Lateral") y en poleas alinea "force_origin" con la dirección real del cable.
+   - Abductor de cadera ("hip_abduction"): "primary_muscle": "Glúteo Medio" e incluye SIEMPRE "Glúteo Mayor" y "Tensor de la Fascia Lata (TFL)" entre los sinergistas. Si el plano es lateral o lejano y no se ve nítida la pierna activa, indica que el ángulo es orientativo y prioriza el recorrido de la máquina.
    - Material visible: habla de "la barra", "mancuernas" o "máquina" según lo que veas en las fotos.
 
 RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO EN ESTE ORDEN EXACTO DE CAMPOS:

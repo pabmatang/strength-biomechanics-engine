@@ -1051,9 +1051,9 @@ const SingleSnapshotCanvas: React.FC<{
         <div className="flex items-center gap-1.5">
           <span className="w-2 h-2 rounded-full bg-cyan-400" />
           <span className="text-slate-300 font-medium">
-            {leverInfo?.mode === 'cable'
+            {(leverInfo?.mode === 'cable' || loadType === 'cable')
               ? 'Brazo Palanca (Cable):\u00A0'
-              : (loadType === 'machine' || /row|remo|t_bar|press_machine|chest_press/i.test(exerciseType || ''))
+              : (loadType === 'machine' || leverAnchors?.force_mode === 'directed_axis' || /row|remo|t_bar|press_machine|chest_press|lateral_raise/i.test(exerciseType || ''))
               ? 'Perfil de Palanca / Máquina:\u00A0'
               : 'Brazo Momento (Gravedad):\u00A0'}
           </span>
@@ -4856,7 +4856,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                                 )}
                                 <div className="p-2.5 space-y-1.5">
                                   <span className="text-[11px] font-bold text-white block">{cardTitle}</span>
-                                  {(af.metrics || af.angles) && (
+                                  {af.frame_valid !== false && (af.metrics || af.angles) && (
                                     <div className="flex flex-wrap gap-1">
                                       {Object.entries(af.metrics || af.angles || {})
                                         .filter(([mKey, mVal]) =>

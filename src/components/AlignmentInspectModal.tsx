@@ -136,7 +136,7 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
               />
             )}
 
-            {showAngles && Object.keys(overlay).length > 0 && (
+            {frame.frame_valid !== false && showAngles && Object.keys(overlay).length > 0 && (
               <svg
                 viewBox={`0 0 ${imgW} ${imgH}`}
                 preserveAspectRatio="xMidYMid meet"
@@ -256,14 +256,16 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
           </div>
 
           {/* Top-left overlay toggle */}
-          <button
-            type="button"
-            onClick={() => setShowAngles((prev) => !prev)}
-            className="absolute top-3 left-3 px-2.5 py-1 rounded-xl bg-black/80 hover:bg-slate-900 border border-slate-700 text-[11px] font-bold text-slate-100 flex items-center gap-1.5 transition"
-          >
-            {showAngles ? <Eye className="w-3.5 h-3.5 text-cyan-400" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
-            <span>{showAngles ? 'Ver ángulos: ON' : 'Ver ángulos: OFF'}</span>
-          </button>
+          {frame.frame_valid !== false && (
+            <button
+              type="button"
+              onClick={() => setShowAngles((prev) => !prev)}
+              className="absolute top-3 left-3 px-2.5 py-1 rounded-xl bg-black/80 hover:bg-slate-900 border border-slate-700 text-[11px] font-bold text-slate-100 flex items-center gap-1.5 transition"
+            >
+              {showAngles ? <Eye className="w-3.5 h-3.5 text-cyan-400" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
+              <span>{showAngles ? 'Ver ángulos: ON' : 'Ver ángulos: OFF'}</span>
+            </button>
+          )}
 
           <div className="absolute top-3 right-3 flex items-center gap-1.5">
             {frame.agent_verified && (
@@ -297,33 +299,39 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
               </button>
             </div>
 
-            {(frame.metrics || frame.angles) && (
-              <div className="flex flex-wrap gap-1.5">
-                {Object.entries(frame.metrics || frame.angles || {})
-                  .filter(
-                    ([mKey, mVal]) =>
-                      mVal !== null &&
-                      mVal !== undefined &&
-                      !Number.isNaN(Number(mVal)) &&
-                      shouldDisplayAlignmentMetric(mKey, exerciseType, cameraPlane)
-                  )
-                  .map(([mKey, mVal]) => {
-                    const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
-                    const isPeakPhase =
-                      frame.id === 'contraction' ||
-                      /bloqueo|contracci[oó]n|lockout|peak/i.test(cardTitle || frame.phase_label || '');
-                    const isHtKnee = isHipThrust && isPeakPhase && (mKey === 'knee_deg' || mKey === 'knee');
-                    return (
-                      <span
-                        key={mKey}
-                        className="text-[11px] font-mono px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-cyan-300"
-                      >
-                        {label}: {formatted}
-                        {isHtKnee ? ' · Óptimo 85°–95°' : ''}
-                      </span>
-                    );
-                  })}
-              </div>
+            {frame.frame_valid === false ? (
+              <p className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/30 rounded-xl px-2.5 py-2">
+                Sujeto no visible con nitidez en este fotograma; ángulos y líneas omitidos para evitar falsas lecturas.
+              </p>
+            ) : (
+              (frame.metrics || frame.angles) && (
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(frame.metrics || frame.angles || {})
+                    .filter(
+                      ([mKey, mVal]) =>
+                        mVal !== null &&
+                        mVal !== undefined &&
+                        !Number.isNaN(Number(mVal)) &&
+                        shouldDisplayAlignmentMetric(mKey, exerciseType, cameraPlane)
+                    )
+                    .map(([mKey, mVal]) => {
+                      const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
+                      const isPeakPhase =
+                        frame.id === 'contraction' ||
+                        /bloqueo|contracci[oó]n|lockout|peak/i.test(cardTitle || frame.phase_label || '');
+                      const isHtKnee = isHipThrust && isPeakPhase && (mKey === 'knee_deg' || mKey === 'knee');
+                      return (
+                        <span
+                          key={mKey}
+                          className="text-[11px] font-mono px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-cyan-300"
+                        >
+                          {label}: {formatted}
+                          {isHtKnee ? ' · Óptimo 85°–95°' : ''}
+                        </span>
+                      );
+                    })}
+                </div>
+              )
             )}
 
             <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between text-[11px]">

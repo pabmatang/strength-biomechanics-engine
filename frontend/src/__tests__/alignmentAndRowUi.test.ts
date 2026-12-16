@@ -6,6 +6,7 @@ import { resolveUnifiedPrimaryMuscle } from '../components/VideoPoseAnalysisModa
 import {
   enforcePushPhaseOrder,
   mergeVerifiedVlmOverlay1000,
+  resolveFrameValidity,
   sanitizeSpanishClinicalText,
 } from '../services/videoAnalysisClient';
 import type { AlignmentFrame, BiomechanicsAnalysisResponse, LeverAnchorsData } from '../services/modalBiomechanicsClient';
@@ -230,5 +231,54 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
     const html = renderToStaticMarkup(React.createElement('div', null, node));
     expect(html).toBe('<div></div>');
     expect(html).not.toContain('0');
+  });
+
+  it('AlignmentInspectModal does not draw SVG/angles when frame_valid is false (empty bench/machine)', () => {
+    const emptyFrame: AlignmentFrame = {
+      id: 'stretch',
+      title: '1. Estiramiento',
+      phase_label: '1. Estiramiento',
+      frame_idx: 2,
+      timestamp_sec: 0.3,
+      snapshot_b64: 'ZmFrZQ==',
+      img_w: 720,
+      img_h: 1280,
+      frame_valid: false,
+      joint_overlay: {},
+      angle_arcs: [],
+      status: 'caution',
+      angles: { elbow: 90 },
+      clinical_note: 'No se detecta con nitidez al atleta en este fotograma.',
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: emptyFrame,
+        cardTitle: '1. Estiramiento',
+        exerciseType: 'biceps_curl',
+        cameraPlane: 'lateral',
+        onClose: () => {},
+      })
+    );
+
+    expect(html).not.toContain('viewBox="0 0 720 1280"');
+    expect(html).not.toContain('data-joint=');
+    expect(html).not.toContain('Ángulo de codo');
+    expect(html).toContain('Sujeto no visible con nitidez');
+
+    const emptyPose: PoseLandmarkFrame = {
+      timeSec: 0.3,
+      personPresent: false,
+      lockedSide: 'right',
+      joints: {
+        shoulder: { x: 0, y: 0, score: 0 },
+        elbow: { x: 0, y: 0, score: 0 },
+        wrist: { x: 0, y: 0, score: 0 },
+        hip: { x: 0, y: 0, score: 0 },
+        knee: { x: 0, y: 0, score: 0 },
+        ankle: { x: 0, y: 0, score: 0 },
+      },
+    };
+    expect(resolveFrameValidity(emptyPose, {}, true, false)).toBe(false);
   });
 });

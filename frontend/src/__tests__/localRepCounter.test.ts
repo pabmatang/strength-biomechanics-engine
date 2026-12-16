@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeLocalKinematicsAndVbt,
+  mapVelocityLossToRir,
   type PoseLandmarkFrame,
 } from '../services/localRepCounter';
 
@@ -129,5 +130,16 @@ describe('localRepCounter (Schmitt Trigger + Scientific VBT)', () => {
     const res = computeLocalKinematicsAndVbt(frames, 'hip_thrust', 'Hip Thrust');
     expect(res.family).toBe('hip_thrust');
     expect(res.totalReps).toBe(7);
+  });
+
+  it('never assigns RIR 0 on short clip (<= 5 reps) with 0% velocity loss and aligns with check-in RIR 1-2', () => {
+    const withCheckIn = mapVelocityLossToRir(0, 4, 2, false);
+    expect(withCheckIn.exactRir).toBe(2);
+    expect(withCheckIn.exactRpe).toBe(8.0);
+    expect(withCheckIn.rirStr).toBe('2');
+
+    const withoutCheckIn = mapVelocityLossToRir(0, 3, null, false);
+    expect(withoutCheckIn.exactRir).toBeGreaterThan(0);
+    expect(withoutCheckIn.exactRpe).toBeLessThan(10.0);
   });
 });

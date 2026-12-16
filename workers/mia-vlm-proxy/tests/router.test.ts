@@ -380,4 +380,25 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     const neutralLat = neutral.synergists.find((s) => s.muscle_name === 'Dorsal Ancho')?.effective_set_credit ?? 0;
     expect(neutralLat).toBeGreaterThan(pronatedLat);
   });
+
+  it('hip_abduction sets primary_muscle=Glúteo Medio and includes Glúteo Mayor & TFL without duplicates', () => {
+    const abductor = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        primary_muscle: 'Glúteo Medio',
+        synergists: [
+          { muscle_name: 'Glúteo Medio', effective_set_credit: 1.0 },
+          { muscle_name: 'Glúteo Mayor', effective_set_credit: 0.45 },
+          { muscle_name: 'Glúteo Mayor', effective_set_credit: 0.45 },
+        ],
+      }),
+      'hip_abduction',
+      'Abductor de Cadera de Pie'
+    );
+
+    expect(abductor.primary_muscle).toBe('Glúteo Medio');
+    expect(abductor.synergists.some((s) => s.muscle_name === 'Glúteo Mayor')).toBe(true);
+    expect(abductor.synergists.some((s) => s.muscle_name.includes('TFL'))).toBe(true);
+    expect(abductor.synergists.filter((s) => s.muscle_name === 'Glúteo Mayor')).toHaveLength(1);
+    expect(abductor.synergists.every((s) => (s.effective_set_credit ?? 0) < 1)).toBe(true);
+  });
 });

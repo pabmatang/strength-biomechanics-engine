@@ -335,14 +335,38 @@ export function detectRepsSchmittTrigger(
   };
 }
 
-export function mapVelocityLossToRir(velLossPct: number): {
+export function mapVelocityLossToRir(
+  velLossPct: number,
+  totalReps: number = 6,
+  perceivedRir?: number | null,
+  hasProgressiveDrop: boolean = true
+): {
   exactRir: number;
   exactRpe: number;
   rirStr: string;
   proximity: 'safe' | 'effective_growth' | 'absolute_failure' | 'submaximal';
   verdict: string;
 } {
-  if (velLossPct >= 45) {
+  // Block 1 guard: never assign RIR 0 / RPE 10.0 on short/edited clips (<= 5 reps) with <= 5% velocity loss
+  // or without a clear progressive drop at the end of the set.
+  if (velLossPct <= 5 && (totalReps <= 5 || !hasProgressiveDrop)) {
+    const alignedRir =
+      perceivedRir !== null && perceivedRir !== undefined && !Number.isNaN(perceivedRir)
+        ? Math.max(1, Math.min(4, Math.round(perceivedRir)))
+        : 2;
+    return {
+      exactRir: alignedRir,
+      exactRpe: Number((10 - alignedRir).toFixed(1)),
+      rirStr: alignedRir >= 4 ? '4+' : String(alignedRir),
+      proximity: alignedRir <= 2 ? 'effective_growth' : 'safe',
+      verdict:
+        perceivedRir !== null && perceivedRir !== undefined
+          ? `Clip corto sin pérdida significativa de velocidad (${velLossPct}%): RIR alineado con tu check-in (RIR ${alignedRir}).`
+          : `Clip corto sin caída progresiva de velocidad (${velLossPct}%): RIR conservador estimado (${alignedRir}).`,
+    };
+  }
+
+  if (velLossPct >= 45 && totalReps >= 3 && hasProgressiveDrop) {
     return {
       exactRir: 0,
       exactRpe: 10.0,
@@ -413,7 +437,8 @@ export interface LocalKinematicsResult {
 export function computeLocalKinematicsAndVbt(
   frames: PoseLandmarkFrame[],
   exerciseType: string,
-  exerciseName: string = ''
+  exerciseName: string = '',
+  perceivedRir?: number | null
 ): LocalKinematicsResult {
   const n = frames.length;
   const family = resolveExerciseFamily(exerciseType, exerciseName);
@@ -573,7 +598,9 @@ export function computeLocalKinematicsAndVbt(
   const meanCon = (repetitionsSummary.reduce((s, r) => s + r.concentric_sec, 0) / N).toFixed(1);
   const avgTempoStr = `${meanEcc}s-${meanPau}s-${meanCon}s`;
 
-  const rirInfo = mapVelocityLossToRir(velLossPct);
+  const hasProgressiveDrop =
+    N >= 3 && vNorms[N - 1] <= vBest * 0.85 && (vNorms[N - 1] <= vNorms[0] * 0.9 || vNorms[N - 2] <= vBest * 0.9);
+  const rirInfo = mapVelocityLossToRir(velLossPct, N, perceivedRir, hasProgressiveDrop);
 
   // Max 3 Key Moments: Best Rep (argmax vNorm), Hardest Point, Final Rep
   let bestIdx = 0;
