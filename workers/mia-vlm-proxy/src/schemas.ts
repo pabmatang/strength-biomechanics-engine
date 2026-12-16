@@ -239,6 +239,14 @@ export const VerifyChecklistSchema = z
   .optional();
 
 export const VerifyAnchorsSchema = z.object({
+  stretch_literal_scene: z.string().optional().default(''),
+  peak_literal_scene: z.string().optional().default(''),
+  under_stretch_markers: z.string().optional().default(''),
+  under_peak_markers: z.string().optional().default(''),
+  athlete_clearly_performing_stretch: z.boolean().catch(true),
+  athlete_clearly_performing_peak: z.boolean().catch(true),
+  phases_distinct_and_correct: z.boolean().catch(true),
+  joints_on_real_anatomy: z.boolean().catch(true),
   checklist: VerifyChecklistSchema,
   stretch_frame_valid: z.boolean().catch(true),
   peak_frame_valid: z.boolean().catch(true),

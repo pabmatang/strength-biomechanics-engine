@@ -165,32 +165,36 @@ export function buildVerifyAnchorsPrompt(params: {
   stretchAnchorsJson: string;
   peakAnchorsJson: string;
 }): string {
-  return `Eres un auditor visual EXIGENTE y CRÍTICO de biomecánica (NO apruebes por defecto). Revisa punto por punto los marcadores dibujados en A: ESTIRAMIENTO (mitad izquierda) y B: BLOQUEO (mitad derecha) sobre sus cuadrículas 0..100 independientes (ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}"):
+  return `Eres un auditor visual INDEPENDIENTE, CIEGO y CRÍTICO de biomecánica (NO asumas que hay un atleta entrenando ni apruebes por defecto).
+Analizas la imagen compuesta A (izquierda: supuesto Estiramiento) y B (derecha: supuesto Bloqueo) sobre cuadrículas 0..100 independientes (ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}"). Los círculos muestran puntos propuestos SIN etiquetas de texto.
 
-CHECKLIST OBLIGATORIO (evalúa cada punto con rigor):
-1. subject_present_both: ¿Está el sujeto principal claramente presente y bien encuadrado en AMBOS fotogramas (A y B)? Si en A o B el asiento/máquina está vacío o el atleta fuera de plano, marca "stretch_frame_valid": false o "peak_frame_valid": false y "all_accurate": false.
-2. phases_distinct_and_correct: ¿Muestra A realmente mayor estiramiento y B mayor contracción/bloqueo (distintos entre sí)? Ej.: en curl de bíceps, B debe mostrar el codo claramente flexionado; en empujes, A codos flexionados y B extendidos; en peso muerto, A fondo y B ascenso/bloqueo. Si están invertidos o repetidos, marca "phase_order_valid": false y "all_accurate": false.
-3. joints_on_anatomy: ¿Cae cada punto (S=hombro, E=codo, W=muñeca, H=cadera, K=rodilla, A=tobillo) exactamente sobre la anatomía real (nunca sobre el aire, respaldo, pesas o ropa suelta)? En Hip Thrust ancla H en el trocánter mayor y K en la rótula cercana; en Peso Muerto K refleja la flexión real de rodilla.
-4. force_line_coherent: ¿Está "load_point" sobre las manos/agarre y la línea amarilla ("force_line") sigue la dirección REAL de resistencia (perpendicular 90° al brazo metálico en máquinas de palanca, dirección del cable en poleas, o vertical en peso libre — nunca una línea plana o desconectada)?
+PASO 1 — DESCRIPCIÓN LITERAL DESTRUCTIVA (obligatoria al principio del JSON):
+- "stretch_literal_scene": Describe literalmente en 1 frase qué hay en el centro del banco/máquina en A, sin asumir que el ejercicio está ocurriendo (ej. "banco azul vacío con una toalla roja" o "atleta inclinado sujetando mancuernas").
+- "peak_literal_scene": Describe literalmente en 1 frase qué hay en el centro del banco/máquina en B.
+- "under_stretch_markers": ¿Qué parte del cuerpo u objeto inanimado (respaldo, toalla, aire, disco) tocan exactamente los círculos en A?
+- "under_peak_markers": ¿Qué parte del cuerpo u objeto inanimado tocan exactamente los círculos en B?
 
-REGLA CRÍTICA: Si detectas CUALQUIER fallo en alguno de los 4 puntos, pon "all_accurate": false, explica el fallo concreto en ESPAÑOL en "correction_note" y devuelve las coordenadas corregidas en stretch_corrections / peak_corrections.
+PASO 2 — EVALUACIÓN RIGUROSA:
+- "athlete_clearly_performing_stretch": true SOLO si el atleta está claramente entrenando en A (false si es banco vacío, toalla, aire o sujeto cortado).
+- "athlete_clearly_performing_peak": true SOLO si el atleta está claramente entrenando en B.
+- "phases_distinct_and_correct": ¿Son A y B fases distintas y coherentes (A mayor estiramiento, B mayor contracción/bloqueo)?
+- "joints_on_real_anatomy": ¿Cae cada círculo exactamente sobre anatomía real (nunca sobre aire, respaldo, pesas o ropa suelta)?
 
 Coordenadas actuales A (stretch): ${params.stretchAnchorsJson}
 Coordenadas actuales B (peak): ${params.peakAnchorsJson}
 
-Devuelve JSON estricto:
+Devuelve JSON estricto en ESPAÑOL en este orden exacto:
 {
-  "checklist": {
-    "subject_present_both": true,
-    "phases_distinct_and_correct": true,
-    "joints_on_anatomy": false,
-    "force_line_coherent": true
-  },
-  "stretch_frame_valid": true,
-  "peak_frame_valid": true,
-  "phase_order_valid": true,
+  "stretch_literal_scene": "Atleta en banco inclinado bajando mancuernas hacia el pecho.",
+  "peak_literal_scene": "Atleta en banco inclinado con codos extendidos arriba.",
+  "under_stretch_markers": "Hombro, codo y mancuerna derecha sobre anatomía real.",
+  "under_peak_markers": "Hombro, codo y agarre sobre anatomía real.",
+  "athlete_clearly_performing_stretch": true,
+  "athlete_clearly_performing_peak": true,
+  "phases_distinct_and_correct": true,
+  "joints_on_real_anatomy": false,
   "all_accurate": false,
-  "correction_note": "Ajustado S al hombro cercano y force_origin hacia la resistencia real.",
+  "correction_note": "Ajustado S al hombro cercano.",
   "stretch_corrections": {
     "shoulder_joint": { "x": 58, "y": 32 }
   },

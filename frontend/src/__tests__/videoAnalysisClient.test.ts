@@ -29,7 +29,12 @@ vi.mock('../services/visualAgentCanvas', async () => {
   };
 });
 
-import { runHybridVideoAnalysis } from '../services/videoAnalysisClient';
+import {
+  classifyEquipmentType,
+  computeMomentArm2dApplicable,
+  containsEmptySceneKeywords,
+  runHybridVideoAnalysis,
+} from '../services/videoAnalysisClient';
 
 function buildRdlFrames(count = 60): PoseLandmarkFrame[] {
   const frames: PoseLandmarkFrame[] = [];
@@ -333,6 +338,8 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     expect(mockRenderCombinedSheet).toHaveBeenCalledTimes(1);
     expect(res.debug_pose_audit?.agent_self_corrected).toBe(true);
     expect(res.debug_pose_audit?.vlm_verify_s).toBeGreaterThan(0);
+    expect(res.equipment_type).toBe('guided_machine');
+    expect(res.moment_arm_applicable).toBe(false);
     expect(res.radiography?.stretch_lever_anchors?.load_point.x).toBe(780);
     expect(res.alignment_frames?.[0]?.agent_verified).toBe(true);
   });
@@ -788,5 +795,135 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     expect(stretchFrame?.angle_arcs).toEqual([]);
     expect(stretchFrame?.joint_overlay).toEqual({});
     expect(res.debug_pose_audit?.agent_self_corrected).toBe(true);
+  });
+
+  it('Camino A & blind auditor: literal towel/empty bench forces frame_valid=false, guided_machine hides 2D lever, oblique free_weight hides 2D lever', async () => {
+    expect(classifyEquipmentType('row_machine', 'Technogym Row', 'machine')).toBe('guided_machine');
+    expect(classifyEquipmentType('romanian_deadlift', 'Peso Muerto Rumano', 'free_weight')).toBe('free_weight');
+    expect(classifyEquipmentType('triceps_extension', 'Extensión en Polea', 'cable')).toBe('cable_pulley');
+
+    expect(computeMomentArm2dApplicable('guided_machine', 'pull', 'lateral')).toBe(false);
+    expect(computeMomentArm2dApplicable('free_weight', 'hip_hinge', 'oblique')).toBe(false);
+    expect(computeMomentArm2dApplicable('free_weight', 'hip_hinge', 'lateral')).toBe(true);
+    expect(containsEmptySceneKeywords('banco vacío con toalla roja')).toBe(true);
+
+    vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
+    vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
+
+    const frames = buildRdlFrames(45);
+    mockRunLocalPoseExtraction.mockResolvedValue({
+      frames,
+      hasPrimaryPerson: new Array(45).fill(true),
+      lockedSide: 'right',
+      delegateUsed: 'GPU',
+      decoderMode: 'webcodecs_8fps',
+      poseLatencyMs: 200,
+    });
+    mockBuildContactSheet.mockResolvedValue({
+      contactSheetBase64: 'ZmFrZV9zaGVldA==',
+      tileFrameIndices: [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44],
+      tileTimestampsSec: [0, 0.27, 0.53, 0.8, 1.07, 1.33, 1.6, 1.87, 2.13, 2.4, 2.67, 2.93],
+    });
+    mockExtractTightGrid.mockResolvedValue({
+      cleanHdBase64: 'ZmFrZV9oZA==',
+      gridBase64: 'ZmFrZV9ncmlk',
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+      mpWristCrop100: null,
+      imgW: 720,
+      imgH: 1280,
+    });
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/select-keyframes')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                scene_valid: true,
+                stretch_tile_idx: 0,
+                peak_tile_idx: 6,
+                camera_view: 'oblique',
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 200,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/v1/analyze-technique')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                facing_direction: 'left',
+                occluded_parts: [],
+                stretch_frame_valid: true,
+                peak_frame_valid: true,
+                phase_order_valid: true,
+                visual_reasoning: 'RDL oblicuo.',
+                stretch_anchors: { load_point: { x: 50, y: 50 } },
+                peak_anchors: { load_point: { x: 50, y: 50 }, tension_minimal: true },
+                angles: { stretch: { hip_angle: 75, knee_angle: 150 }, peak: { hip_angle: 175, knee_angle: 175 } },
+                alignment_status: { stretch: 'optimal', peak: 'optimal' },
+                clinical_notes: { stretch: 'OK', peak: 'OK' },
+                primary_muscle: 'Glúteo Mayor',
+                synergists: [],
+                cues: [],
+                moment_arm_applicable: true,
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 300,
+            }),
+            { status: 200 }
+          );
+        }
+        // Even if booleans are true, literal description of "banco vacío con toalla roja" triggers frame_valid=false!
+        return new Response(
+          JSON.stringify({
+            audit: { worker_version: 'v3-camino-a-auditor' },
+            data: {
+              stretch_literal_scene: 'Banco vacío con toalla roja encima.',
+              peak_literal_scene: 'Atleta de pie con mancuernas.',
+              under_stretch_markers: 'Toca la toalla roja.',
+              under_peak_markers: 'Hombro y cadera reales.',
+              athlete_clearly_performing_stretch: true,
+              athlete_clearly_performing_peak: true,
+              phases_distinct_and_correct: true,
+              joints_on_real_anatomy: true,
+              all_accurate: true,
+              correction_note: 'Banco vacío detectado.',
+              stretch_corrections: {},
+              peak_corrections: {},
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3-flash',
+            latencyMs: 250,
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const res = await runHybridVideoAnalysis(
+      new Blob(['fake'], { type: 'video/mp4' }),
+      {
+        exerciseType: 'romanian_deadlift',
+        exerciseName: 'Peso Muerto Rumano',
+        targetMuscle: 'Glúteo Mayor',
+        loadType: 'free_weight',
+      },
+      'test-blind-towel',
+      { range: { startTime: 0, endTime: 3 }, videoUrl: 'blob:fake-towel' }
+    );
+
+    const stretchFrame = res.alignment_frames?.find((f) => f.id === 'stretch');
+    expect(stretchFrame?.frame_valid).toBe(false);
+    expect(stretchFrame?.angle_arcs).toEqual([]);
+    expect(res.moment_arm_applicable).toBe(false); // oblique free_weight hides 2D lever
+    expect(res.equipment_type).toBe('free_weight');
   });
 });

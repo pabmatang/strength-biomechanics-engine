@@ -60,11 +60,24 @@ function openVideoForExtraction(videoUrl: string): Promise<HTMLVideoElement> {
   });
 }
 
+export function computeContactSheetTimestamps(
+  timestamps: number[],
+  tileFrameIndices: number[]
+): Array<{ frameIdx: number; absSec: number; relSec: number }> {
+  const t0 = timestamps[0] ?? 0;
+  return tileFrameIndices.slice(0, 12).map((fIdx) => {
+    const absSec = timestamps[fIdx] ?? t0;
+    const relSec = Math.max(0, absSec - t0);
+    return { frameIdx: fIdx, absSec, relSec };
+  });
+}
+
 export function computeLocalSamplingIndices(
   totalFrames: number,
   timestamps: number[],
   repetitionsSummary: Array<{ start_sec?: number; end_sec?: number; start_time?: number; end_time?: number }>,
-  customWindow?: [number, number] | null
+  customWindow?: [number, number] | null,
+  hasPrimaryPerson?: boolean[]
 ): number[] {
   if (totalFrames <= 0) return new Array(12).fill(0);
 
@@ -80,8 +93,8 @@ export function computeLocalSamplingIndices(
     const med = repetitionsSummary[Math.floor(repetitionsSummary.length / 2)];
     const rStart = Number(med.start_sec ?? med.start_time ?? 0);
     const rEnd = Number(med.end_sec ?? med.end_time ?? clipDur);
-    const winStart = Math.max(0, rStart - 0.4);
-    const winEnd = Math.min(clipDur, rEnd + 0.4);
+    const winStart = Math.max(0, rStart);
+    const winEnd = Math.min(clipDur, rEnd);
 
     let bestS = 0;
     let bestE = totalFrames - 1;
@@ -103,6 +116,27 @@ export function computeLocalSamplingIndices(
   } else {
     startIdx = Math.round(0.15 * Math.max(0, totalFrames - 1));
     endIdx = Math.round(0.90 * Math.max(0, totalFrames - 1));
+  }
+
+  // Strictly filter to frames where hasPrimaryPerson[i] === true when mask is provided
+  if (hasPrimaryPerson && hasPrimaryPerson.length === totalFrames) {
+    const validInWindow: number[] = [];
+    for (let i = startIdx; i <= endIdx; i++) {
+      if (hasPrimaryPerson[i]) validInWindow.push(i);
+    }
+    const validPool =
+      validInWindow.length >= 2
+        ? validInWindow
+        : hasPrimaryPerson.map((ok, i) => (ok ? i : -1)).filter((i) => i >= 0);
+
+    if (validPool.length > 0) {
+      const out: number[] = [];
+      for (let k = 0; k < 12; k++) {
+        const pick = validPool[Math.round((k / 11) * (validPool.length - 1))];
+        out.push(pick);
+      }
+      return out;
+    }
   }
 
   if (endIdx === startIdx) return new Array(12).fill(startIdx);
@@ -133,16 +167,14 @@ export async function extractContactSheet4x3(
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D no disponible.');
 
-    const t0 = timestamps[0] || 0;
+    const mappedTimes = computeContactSheetTimestamps(timestamps, tileFrameIndices);
     const tileTimestampsSec: number[] = [];
 
     for (let i = 0; i < 12; i++) {
-      const fIdx = tileFrameIndices[i] ?? 0;
-      const absT = timestamps[fIdx] ?? t0;
-      const relT = Math.max(0, absT - t0);
-      tileTimestampsSec.push(Number(relT.toFixed(2)));
+      const entry = mappedTimes[i] ?? { frameIdx: 0, absSec: timestamps[0] || 0, relSec: 0 };
+      tileTimestampsSec.push(Number(entry.relSec.toFixed(2)));
 
-      await seekVideoForFrame(video, absT);
+      await seekVideoForFrame(video, entry.absSec);
       const col = i % 4;
       const row = Math.floor(i / 4);
       const x = col * cellW;
@@ -150,7 +182,7 @@ export async function extractContactSheet4x3(
       ctx.drawImage(video, x, y, cellW, cellH);
 
       // High-contrast #i + XX.Xs badge in top-left corner
-      const label = `#${i} ${relT.toFixed(1)}s`;
+      const label = `#${i} ${entry.relSec.toFixed(1)}s`;
       ctx.font = 'bold 14px monospace';
       const tw = ctx.measureText(label).width;
       ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';

@@ -496,6 +496,8 @@ export interface BiomechanicsAnalysisResponse {
   vlm_error?: string | null;
   vlm_mode?: 'video_mp4' | 'keyframes_jpeg' | 'fallback';
   vlm_model_used?: string | null;
+  equipment_type?: 'guided_machine' | 'free_weight' | 'cable_pulley';
+  alignment_impact?: string | null;
   python_agent_report?: PythonAgentReport | null;
   frames: BiomechanicsFrame[];
 }

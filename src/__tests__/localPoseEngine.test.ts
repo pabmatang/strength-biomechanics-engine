@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { computeSquareLetterbox, unpadSquareLandmark } from '../services/localPoseEngine';
+import {
+  computeSquareLetterbox,
+  evaluatePersonDetectionHeight,
+  interpolatePrimaryPersonMask,
+  unpadSquareLandmark,
+} from '../services/localPoseEngine';
+import {
+  computeContactSheetTimestamps,
+  computeLocalSamplingIndices,
+} from '../services/localFrameExtractor';
 
 describe('localPoseEngine (256x256 square letterbox & 8fps budget)', () => {
   it('exact round-trip unpadding for 9:16 portrait video (720x1280)', () => {
@@ -39,5 +48,37 @@ describe('localPoseEngine (256x256 square letterbox & 8fps budget)', () => {
     const bottomEdge = unpadSquareLandmark(0.8, 200 / 256, lb);
     expect(bottomEdge.x).toBeCloseTo(0.8, 4);
     expect(bottomEdge.y).toBeCloseTo(1, 4);
+  });
+
+  it('filters Contact Sheet strictly to hasPrimaryPerson frames (20s-30s) when first 15s are empty bench with towel', () => {
+    // 30s at 2 fps -> 60 frames: 0..39 empty (0..19.5s), 40..59 athlete present (20..29.5s)
+    const timestamps = Array.from({ length: 60 }, (_, i) => i * 0.5);
+    const sampled = [
+      { idx: 0, hasPerson: evaluatePersonDetectionHeight([], 256, 0.22) }, // false
+      { idx: 20, hasPerson: evaluatePersonDetectionHeight([{ boundingBox: { height: 30 } }], 256, 0.22) }, // small background < 56.3px -> false
+      { idx: 44, hasPerson: evaluatePersonDetectionHeight([{ boundingBox: { height: 140 } }], 256, 0.22) }, // primary -> true
+      { idx: 56, hasPerson: evaluatePersonDetectionHeight([{ boundingBox: { height: 145 } }], 256, 0.22) }, // primary -> true
+    ];
+    const mask = interpolatePrimaryPersonMask(60, sampled);
+    expect(mask[0]).toBe(false);
+    expect(mask[20]).toBe(false);
+    expect(mask[44]).toBe(true);
+
+    const tiles = computeLocalSamplingIndices(60, timestamps, [], null, mask);
+    expect(tiles).toHaveLength(12);
+    for (const idx of tiles) {
+      expect(mask[idx]).toBe(true);
+      expect(timestamps[idx]).toBeGreaterThanOrEqual(16);
+    }
+  });
+
+  it('preserves trimStart offset in computeContactSheetTimestamps (absSec = trimStart + relSec)', () => {
+    const trimStart = 12.5;
+    const timestamps = Array.from({ length: 20 }, (_, i) => trimStart + i * 0.5);
+    const mapped = computeContactSheetTimestamps(timestamps, [0, 2, 4, 6, 8, 10, 12, 14, 16, 17, 18, 19]);
+    expect(mapped[0].absSec).toBeCloseTo(12.5, 4);
+    expect(mapped[0].relSec).toBeCloseTo(0, 4);
+    expect(mapped[11].absSec).toBeCloseTo(22.0, 4);
+    expect(mapped[11].relSec).toBeCloseTo(9.5, 4);
   });
 });

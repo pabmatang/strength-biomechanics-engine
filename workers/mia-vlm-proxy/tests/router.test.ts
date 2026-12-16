@@ -497,4 +497,82 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(ver.all_accurate).toBe(false);
     expect(ver.peak_corrections.shoulder_joint).toEqual({ x: 48, y: 36 });
   });
+
+  it('/v1/verify-anchors uses AUDITOR_GEMINI_MODELS (cascades Flash -> 3.5-flash-lite on 429), returns v3-camino-a-auditor and literal fields first', async () => {
+    const schemaKeys = Object.keys(VerifyAnchorsSchema.shape);
+    expect(schemaKeys.indexOf('stretch_literal_scene')).toBeLessThan(
+      schemaKeys.indexOf('athlete_clearly_performing_stretch')
+    );
+    expect(schemaKeys.indexOf('under_stretch_markers')).toBeLessThan(
+      schemaKeys.indexOf('all_accurate')
+    );
+
+    const calledUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('gemini-3-flash') || url.includes('gemini-3.6-flash') || url.includes('gemini-3.8-flash')) {
+        return new Response('Rate limited', { status: 429 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      stretch_literal_scene: 'Banco vacío con una toalla azul.',
+                      peak_literal_scene: 'Atleta de pie con mancuernas.',
+                      under_stretch_markers: 'Toca el respaldo vacío.',
+                      under_peak_markers: 'Hombro y cadera reales.',
+                      athlete_clearly_performing_stretch: false,
+                      athlete_clearly_performing_peak: true,
+                      phases_distinct_and_correct: false,
+                      joints_on_real_anatomy: false,
+                      all_accurate: false,
+                      correction_note: 'Banco vacío en A.',
+                      stretch_corrections: {},
+                      peak_corrections: {},
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const req = new Request('https://mia-vlm-proxy.example.workers.dev/v1/verify-anchors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        combinedAnnotatedBase64: 'A'.repeat(64),
+        exerciseFamily: 'push',
+        facingDirection: 'left',
+        stretchAnchors: { load_point: { x: 50, y: 50 } },
+        peakAnchors: { load_point: { x: 50, y: 30 } },
+      }),
+    });
+
+    const resp = await workerHandler.fetch(req, {
+      GEMINI_API_KEY: 'test-gemini',
+      AUDITOR_GEMINI_MODELS: 'gemini-3-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite',
+    });
+    const json = (await resp.json()) as {
+      audit?: { worker_version?: string };
+      modelUsed: string;
+      data: { stretch_literal_scene: string; athlete_clearly_performing_stretch: boolean };
+    };
+
+    expect(resp.status).toBe(200);
+    expect(json.audit?.worker_version).toBe('v3-camino-a-auditor');
+    expect(calledUrls[0]).toContain('gemini-3-flash');
+    expect(json.modelUsed).toBe('gemini-3.5-flash-lite');
+    expect(json.data.stretch_literal_scene).toContain('Banco vacío');
+    expect(json.data.athlete_clearly_performing_stretch).toBe(false);
+  });
 });

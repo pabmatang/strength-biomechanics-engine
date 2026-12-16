@@ -9,6 +9,9 @@ export interface RouterEnv {
   PRIMARY_VLM_API_KEY?: string;
   PRIMARY_VLM_MODEL?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_MODELS?: string;
+  FAST_GEMINI_MODELS?: string;
+  AUDITOR_GEMINI_MODELS?: string;
   OPENROUTER_API_KEY?: string;
   CF_VLM_MODEL?: string;
   AI?: WorkersAiBinding;
@@ -238,8 +241,9 @@ export async function callVlmWithFallback<T>(options: {
   imagesBase64: string[];
   schema: ZodType<T, ZodTypeDef, unknown>;
   timeoutMs?: number;
+  role?: 'fast' | 'auditor';
 }): Promise<VlmCallSuccess<T>> {
-  const { env, prompt, imagesBase64, schema, timeoutMs = REQUEST_TIMEOUT_MS } = options;
+  const { env, prompt, imagesBase64, schema, timeoutMs = REQUEST_TIMEOUT_MS, role = 'fast' } = options;
   const startedAt = Date.now();
   const fallbackChainErrors: string[] = [];
 
@@ -263,68 +267,39 @@ export async function callVlmWithFallback<T>(options: {
     });
   }
 
-  // 2. Google AI Studio (NEVER *-image models)
+  // 2. Google AI Studio (NEVER *-image models; separate fast vs auditor cascades)
   if (env.GEMINI_API_KEY) {
-    chain.push({
-      provider: 'google_ai_studio',
-      model: 'gemini-3.5-flash-lite',
-      invoke: (signal) =>
-        callGoogleAiStudio(
-          env.GEMINI_API_KEY!,
-          'gemini-3.5-flash-lite',
-          prompt,
-          imagesBase64,
-          signal
-        ),
-    });
-    chain.push({
-      provider: 'google_ai_studio',
-      model: 'gemini-3.1-flash-lite',
-      invoke: (signal) =>
-        callGoogleAiStudio(
-          env.GEMINI_API_KEY!,
-          'gemini-3.1-flash-lite',
-          prompt,
-          imagesBase64,
-          signal
-        ),
-    });
-    chain.push({
-      provider: 'google_ai_studio',
-      model: 'gemini-2.5-flash-lite',
-      invoke: (signal) =>
-        callGoogleAiStudio(
-          env.GEMINI_API_KEY!,
-          'gemini-2.5-flash-lite',
-          prompt,
-          imagesBase64,
-          signal
-        ),
-    });
-    chain.push({
-      provider: 'google_ai_studio',
-      model: 'gemini-2.5-flash',
-      invoke: (signal) =>
-        callGoogleAiStudio(
-          env.GEMINI_API_KEY!,
-          'gemini-2.5-flash',
-          prompt,
-          imagesBase64,
-          signal
-        ),
-    });
-    chain.push({
-      provider: 'google_ai_studio',
-      model: 'gemini-2.0-flash',
-      invoke: (signal) =>
-        callGoogleAiStudio(
-          env.GEMINI_API_KEY!,
-          'gemini-2.0-flash',
-          prompt,
-          imagesBase64,
-          signal
-        ),
-    });
+    const rawModels =
+      role === 'auditor'
+        ? env.AUDITOR_GEMINI_MODELS ||
+          'gemini-3-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite'
+        : env.FAST_GEMINI_MODELS ||
+          env.GEMINI_MODELS ||
+          'gemini-3.5-flash-lite,gemini-3.1-flash-lite';
+    const parsedModels = rawModels
+      .split(',')
+      .map((m) => m.trim())
+      .filter((m) => m.length > 0 && !m.includes('-image'));
+    const safetyTail =
+      role === 'auditor'
+        ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+        : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+    const geminiChain = Array.from(new Set([...parsedModels, ...safetyTail]));
+
+    for (const geminiModel of geminiChain) {
+      chain.push({
+        provider: 'google_ai_studio',
+        model: geminiModel,
+        invoke: (signal) =>
+          callGoogleAiStudio(
+            env.GEMINI_API_KEY!,
+            geminiModel,
+            prompt,
+            imagesBase64,
+            signal
+          ),
+      });
+    }
   }
 
   // 3. OpenRouter Free VLM

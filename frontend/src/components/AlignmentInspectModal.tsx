@@ -268,13 +268,19 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
           )}
 
           <div className="absolute top-3 right-3 flex items-center gap-1.5">
-            {frame.agent_verified && (
+            {frame.frame_valid !== false && frame.agent_verified && (
               <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border bg-cyan-500/20 text-cyan-200 border-cyan-500/40">
                 Verificado por agente
               </span>
             )}
-            <span className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${badgeCls}`}>
-              {badgeLabel}
+            <span
+              className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${
+                frame.frame_valid === false
+                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  : badgeCls
+              }`}
+            >
+              {frame.frame_valid === false ? 'Visibilidad limitada' : badgeLabel}
             </span>
           </div>
         </div>

@@ -4833,8 +4833,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                                     <span className="absolute top-2 left-2 p-1 rounded-lg bg-black/70 border border-slate-700/80 text-slate-200 opacity-80 group-hover:opacity-100">
                                       <Maximize2 className="w-3 h-3" />
                                     </span>
-                                    <span className={`absolute top-2 right-2 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${badgeCls}`}>
-                                      {badgeLabel}
+                                    <span className={`absolute top-2 right-2 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${af.frame_valid === false ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : badgeCls}`}>
+                                      {af.frame_valid === false ? 'Visibilidad limitada' : badgeLabel}
                                     </span>
                                     <button
                                       type="button"
@@ -4897,8 +4897,19 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                   )}
                 </div>
 
-                {/* ACORDEÓN 2: Brazo de Momento (Radiografía) (oculto en Hip Thrust / plegado por defecto) */}
-                {analysisData?.moment_arm_applicable !== false && !/hip_thrust|glute_bridge/i.test(exStr) && (
+                {/* ACORDEÓN 2: Brazo de Momento (Radiografía) (Camino A: oculto en máquinas guiadas, hip thrust y planos no laterales) */}
+                {analysisData?.moment_arm_applicable === false &&
+                  analysisData?.equipment_type !== 'guided_machine' &&
+                  !/hip_thrust|glute_bridge/i.test(exStr) &&
+                  analysisData?.camera_plane &&
+                  analysisData.camera_plane !== 'lateral' && (
+                    <div className="px-3.5 py-2.5 rounded-2xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-400">
+                      Plano de cámara no lateral: radiografía de brazo de momento 2D omitida para evitar distorsión por perspectiva.
+                    </div>
+                  )}
+                {analysisData?.moment_arm_applicable !== false &&
+                  analysisData?.equipment_type !== 'guided_machine' &&
+                  !/hip_thrust|glute_bridge/i.test(exStr) && (
                 <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
                   <button
                     type="button"
@@ -5116,6 +5127,23 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                           </div>
                         );
                       })()}
+
+                      {/* Impacto de tu Alineación (Camino A: bajo Curva Oficial en máquinas guiadas o si está disponible) */}
+                      {(analysisData?.alignment_impact || analysisData?.equipment_type === 'guided_machine') && (
+                        <div
+                          data-testid="alignment-impact-card"
+                          className="p-3 rounded-xl bg-cyan-950/30 border border-cyan-800/50 space-y-1"
+                        >
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 block">
+                            Impacto de tu Alineación
+                          </span>
+                          <p className="text-[11px] text-slate-200 leading-snug">
+                            {analysisData?.alignment_impact ||
+                              analysisData?.stimulus_and_specificity?.limiting_factor?.reason ||
+                              'Ejecución evaluada sobre la curva oficial de la máquina.'}
+                          </p>
+                        </div>
+                      )}
 
                       {/* Factor Limitante Principal Card */}
                       <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-800/60 space-y-1.5">

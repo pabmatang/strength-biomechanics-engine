@@ -145,6 +145,14 @@ export interface AnchorCorrections100 {
 
 export interface VerifyAnchorsApiResponse {
   data: {
+    stretch_literal_scene?: string;
+    peak_literal_scene?: string;
+    under_stretch_markers?: string;
+    under_peak_markers?: string;
+    athlete_clearly_performing_stretch?: boolean;
+    athlete_clearly_performing_peak?: boolean;
+    phases_distinct_and_correct?: boolean;
+    joints_on_real_anatomy?: boolean;
     checklist?: {
       subject_present_both?: boolean;
       phases_distinct_and_correct?: boolean;
@@ -159,6 +167,7 @@ export interface VerifyAnchorsApiResponse {
     stretch_corrections?: AnchorCorrections100 | null;
     peak_corrections?: AnchorCorrections100 | null;
   };
+  audit?: { worker_version?: string };
   providerUsed: string;
   modelUsed: string;
   latencyMs: number;
@@ -229,6 +238,48 @@ export function findNearestReliableFrameIdx(
     }
   }
   return targetIdx;
+}
+
+export type EquipmentCategory = 'guided_machine' | 'free_weight' | 'cable_pulley';
+
+export function classifyEquipmentType(
+  exerciseType: string,
+  exerciseName?: string,
+  loadType?: string
+): EquipmentCategory {
+  const ex = `${exerciseType} ${exerciseName || ''}`.toLowerCase();
+  if (
+    loadType === 'cable' ||
+    /cable|polea|pulldown|jal[oó]n|face_pull|pushdown|gironda/.test(ex)
+  ) {
+    return 'cable_pulley';
+  }
+  if (
+    loadType === 'machine' ||
+    /_machine|row_machine|chest_press|shoulder_press|t_bar|dorian|leg_press|hack_squat|leg_extension|leg_curl|abduct|adduct|preacher|smith|multipower|pec_deck|m[aá]quina/.test(
+      ex
+    )
+  ) {
+    return 'guided_machine';
+  }
+  return 'free_weight';
+}
+
+export function computeMomentArm2dApplicable(
+  equipmentType: EquipmentCategory,
+  exerciseFamily: string,
+  cameraView: 'lateral' | 'oblique' | 'frontal' | 'rear_oblique'
+): boolean {
+  if (exerciseFamily === 'hip_thrust') return false;
+  if (equipmentType === 'guided_machine') return false;
+  return cameraView === 'lateral';
+}
+
+export function containsEmptySceneKeywords(text: string | null | undefined): boolean {
+  if (!text) return false;
+  return /vac[ií]o|vac[ií]a|toalla|respaldo|asiento\s*vac[ií]o|sin\s*atleta|nadie|\baire\b|\bempty\b|\btowel\b/i.test(
+    text
+  );
 }
 
 export function resolveValidTileCandidate(
@@ -1054,8 +1105,17 @@ export async function runHybridVideoAnalysis(
       videoUrl,
       timestamps,
       kin.repetitionsSummary,
-      exerciseFamily
+      exerciseFamily,
+      poseOutput.hasPrimaryPerson
     );
+
+    const primaryPersonCount = (poseOutput.hasPrimaryPerson || frames.map((f) => f.personPresent)).filter(
+      Boolean
+    ).length;
+    if (frames.length > 0 && primaryPersonCount < 2) {
+      sceneValid = false;
+      invalidReason = 'No se detecta ningún atleta en primer plano en el tramo recortado.';
+    }
 
     if (workerUrl) {
       try {
@@ -1338,7 +1398,7 @@ export async function runHybridVideoAnalysis(
             exerciseFamily
           );
 
-          const verifyResp = await postWorkerJson<VerifyAnchorsApiResponse>(
+          let verifyResp = await postWorkerJson<VerifyAnchorsApiResponse>(
             `${workerUrl}/v1/verify-anchors`,
             clientToken,
             {
@@ -1351,11 +1411,101 @@ export async function runHybridVideoAnalysis(
             options?.signal
           );
 
+          const evaluateVerifyValidity = (vd: VerifyAnchorsApiResponse['data']) => {
+            const emptyStretch =
+              vd.athlete_clearly_performing_stretch === false ||
+              vd.stretch_frame_valid === false ||
+              containsEmptySceneKeywords(vd.stretch_literal_scene) ||
+              containsEmptySceneKeywords(vd.under_stretch_markers);
+            const emptyPeak =
+              vd.athlete_clearly_performing_peak === false ||
+              vd.peak_frame_valid === false ||
+              containsEmptySceneKeywords(vd.peak_literal_scene) ||
+              containsEmptySceneKeywords(vd.under_peak_markers);
+            return { stretchOk: !emptyStretch, peakOk: !emptyPeak };
+          };
+
+          let vStatus = evaluateVerifyValidity(verifyResp.data);
+          // 1 automatic retry with another hasPrimaryPerson frame inside median rep if auditor flags empty scene
+          if ((!vStatus.stretchOk || !vStatus.peakOk) && frames.length > 4) {
+            const mask = poseOutput.hasPrimaryPerson || frames.map((f) => f.personPresent);
+            let retried = false;
+            if (!vStatus.stretchOk) {
+              const altS = findNearestReliableFrameIdx(
+                frames,
+                medRepStartIdx !== stretchIdx ? medRepStartIdx : Math.min(frames.length - 1, stretchIdx + 2),
+                isUpperBody,
+                frames.length
+              );
+              if (altS !== stretchIdx && mask[altS]) {
+                stretchIdx = altS;
+                stretchAbsSec = timestamps[stretchIdx] ?? t0;
+                stretchTimeSec = Math.max(0, stretchAbsSec - t0);
+                stretchVisual = await extractTightCroppedGridFrame(
+                  videoUrl,
+                  stretchAbsSec,
+                  frames[stretchIdx],
+                  exerciseFamily
+                );
+                retried = true;
+              }
+            }
+            if (!vStatus.peakOk) {
+              const altP = findNearestReliableFrameIdx(
+                frames,
+                medRepEndIdx !== peakIdx ? medRepEndIdx : Math.max(0, peakIdx - 2),
+                isUpperBody,
+                frames.length
+              );
+              if (altP !== peakIdx && mask[altP]) {
+                peakIdx = altP;
+                peakAbsSec = timestamps[peakIdx] ?? t0 + duration * 0.5;
+                peakTimeSec = Math.max(0, peakAbsSec - t0);
+                peakVisual = await extractTightCroppedGridFrame(
+                  videoUrl,
+                  peakAbsSec,
+                  frames[peakIdx],
+                  exerciseFamily
+                );
+                retried = true;
+              }
+            }
+            if (retried) {
+              const retrySheet = await renderCombinedVerificationSheet(
+                stretchVisual.gridBase64,
+                peakVisual.gridBase64,
+                stretchAnchors100,
+                peakAnchors100,
+                exerciseFamily
+              );
+              verifyResp = await postWorkerJson<VerifyAnchorsApiResponse>(
+                `${workerUrl}/v1/verify-anchors`,
+                clientToken,
+                {
+                  combinedAnnotatedBase64: retrySheet,
+                  exerciseFamily,
+                  facingDirection: techniqueResult.facing_direction,
+                  stretchAnchors: stretchAnchors100,
+                  peakAnchors: peakAnchors100,
+                },
+                options?.signal
+              );
+              vStatus = evaluateVerifyValidity(verifyResp.data);
+            }
+          }
+
           vlmVerifyMs = verifyResp.latencyMs;
-          if (verifyResp.data.stretch_frame_valid === false) verifyStretchValid = false;
-          if (verifyResp.data.peak_frame_valid === false) verifyPeakValid = false;
+          verifyStretchValid = vStatus.stretchOk;
+          verifyPeakValid = vStatus.peakOk;
+          if (verifyResp.audit?.worker_version) {
+            (techniqueResult as any).__worker_version = verifyResp.audit.worker_version;
+          }
           agentSelfCorrected =
             !verifyResp.data.all_accurate ||
+            !vStatus.stretchOk ||
+            !vStatus.peakOk ||
+            verifyResp.data.joints_on_real_anatomy === false ||
+            verifyResp.data.phases_distinct_and_correct === false ||
             verifyResp.data.checklist?.joints_on_anatomy === false ||
             verifyResp.data.checklist?.force_line_coherent === false ||
             verifyResp.data.checklist?.phases_distinct_and_correct === false ||
@@ -1590,17 +1740,32 @@ export async function runHybridVideoAnalysis(
           stretchAnglesArcs.angles,
           techniqueResult?.angles.stretch
         )}${abductorNoteSuffix}`
-      : 'No se detecta con nitidez al atleta en este fotograma (asiento vacío u oclusión severa).';
+      : 'Sujeto no visible con claridad en este fotograma (medición angular omitida).';
     const peakClinicalNote = peakFrameValid
       ? `${syncClinicalNoteAngle(
           techniqueResult?.clinical_notes.peak || 'Posición de contracción / bloqueo registrada.',
           peakAnglesArcs.angles,
           techniqueResult?.angles.peak
         )}${abductorNoteSuffix}`
-      : 'No se detecta con nitidez al atleta en este fotograma (asiento vacío u oclusión severa).';
+      : 'Sujeto no visible con claridad en este fotograma (medición angular omitida).';
 
-    const momentArmApplicable =
-      techniqueResult?.moment_arm_applicable ?? exerciseFamily !== 'hip_thrust';
+    const equipmentType = classifyEquipmentType(
+      config.exerciseType,
+      config.exerciseName,
+      config.loadType
+    );
+    const momentArmApplicable = computeMomentArm2dApplicable(
+      equipmentType,
+      exerciseFamily,
+      cameraView
+    );
+    const alignmentImpact = sanitizeSpanishClinicalText(
+      techniqueResult?.limiting_factor_reason ||
+        techniqueResult?.moment_arm_assessment ||
+        (equipmentType === 'guided_machine'
+          ? 'Tu alineación en máquina determina el reparto de tensión entre el músculo principal y los sinergistas.'
+          : '')
+    );
 
     const primaryMuscle = techniqueResult?.primary_muscle || config.targetMuscle;
     const primL = primaryMuscle.trim().toLowerCase();
@@ -1720,8 +1885,12 @@ export async function runHybridVideoAnalysis(
 
     const totalSec = (performance.now() - tStart) / 1000;
 
+    const workerVersion = (techniqueResult as any)?.__worker_version || 'v3-camino-a-auditor';
     console.info('[MIA Audit]', {
       engine: 'edge_vlm',
+      worker_version: workerVersion,
+      equipment_type: equipmentType,
+      moment_arm_2d_applicable: momentArmApplicable,
       provider_used: providerUsed,
       model_used: modelUsed,
       agent_self_corrected: agentSelfCorrected,
@@ -1743,11 +1912,15 @@ export async function runHybridVideoAnalysis(
       total_reps: kin.totalReps,
       locked_side: poseOutput.lockedSide,
       camera_plane: cameraView,
-      moment_arms_2d_valid: cameraView !== 'frontal',
+      moment_arms_2d_valid: momentArmApplicable,
+      equipment_type: equipmentType,
+      alignment_impact: alignmentImpact || null,
       debug_pose_audit: {
         engine: 'edge_vlm',
+        worker_version: workerVersion,
+        equipment_type: equipmentType,
         camera_plane: cameraView,
-        moment_arms_2d_valid: cameraView !== 'frontal',
+        moment_arms_2d_valid: momentArmApplicable,
         locked_side: poseOutput.lockedSide,
         proximal_source: 'mediapipe_pose_landmarker',
         proximal_vitpose_error: 0,

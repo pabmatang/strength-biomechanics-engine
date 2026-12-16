@@ -104,7 +104,8 @@ export async function buildContactSheet(
   videoUrl: string,
   timestamps: number[],
   repetitionsSummary: Array<{ start_sec?: number; end_sec?: number; valley_sec?: number; start_time?: number; end_time?: number }>,
-  exerciseFamily: string
+  exerciseFamily: string,
+  hasPrimaryPerson?: boolean[]
 ): Promise<ContactSheetResult> {
   let customWindow: [number, number] | null = null;
   if (exerciseFamily === 'hip_thrust' && repetitionsSummary.length >= 1 && timestamps.length > 2) {
@@ -136,7 +137,8 @@ export async function buildContactSheet(
     timestamps.length,
     timestamps,
     repetitionsSummary,
-    customWindow
+    customWindow,
+    hasPrimaryPerson
   );
   return extractContactSheet4x3(videoUrl, timestamps, tileIndices, 1024, 0.78);
 }
@@ -565,6 +567,7 @@ function drawHalfVerificationPanel(
     { pt: anchors.ankle_joint, label: 'A', color: '#FFFFFF' },
   ];
 
+  // Blind verification nodes: draw ONLY circles without S/E/W/H/K/A seed letters to avoid complacency bias
   for (const n of nodes) {
     if (!n.pt) continue;
     const nx = px(n.pt.x);
@@ -576,13 +579,6 @@ function drawHalfVerificationPanel(
     ctx.arc(nx, ny, 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#020617';
-    ctx.fillRect(nx + 7, ny - 7, 13, 14);
-    ctx.fillStyle = n.color;
-    ctx.font = 'bold 10px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(n.label, nx + 13.5, ny);
   }
   ctx.restore();
 }

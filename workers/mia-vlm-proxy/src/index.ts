@@ -12,6 +12,8 @@ import {
   VerifyAnchorsSchema,
 } from './schemas';
 
+export const WORKER_PIPELINE_VERSION = 'v3-camino-a-auditor';
+
 export interface Env extends RouterEnv {
   MIA_CLIENT_TOKEN?: string;
   ALLOWED_ORIGINS?: string;
@@ -158,9 +160,14 @@ export default {
           prompt,
           imagesBase64: [cleanContact.data],
           schema: KeyframeSelectionSchema,
+          role: 'fast',
         });
         return jsonResponse(
-          { ...result, fallbackErrors: result.fallbackChainErrors },
+          {
+            ...result,
+            fallbackErrors: result.fallbackChainErrors,
+            audit: { worker_version: WORKER_PIPELINE_VERSION },
+          },
           200,
           corsHeaders
         );
@@ -192,6 +199,7 @@ export default {
           prompt,
           imagesBase64: [cleanStretch.data, cleanPeak.data],
           schema: TechniqueAuditSchema,
+          role: 'fast',
         });
 
         const postProcessed = applyClinicalRulesPostProcess(
@@ -204,6 +212,7 @@ export default {
           {
             ...result,
             fallbackErrors: result.fallbackChainErrors,
+            audit: { worker_version: WORKER_PIPELINE_VERSION },
             data: postProcessed,
           },
           200,
@@ -229,9 +238,14 @@ export default {
           prompt,
           imagesBase64: [cleanVerify.data],
           schema: VerifyAnchorsSchema,
+          role: 'auditor',
         });
         return jsonResponse(
-          { ...result, fallbackErrors: result.fallbackChainErrors },
+          {
+            ...result,
+            fallbackErrors: result.fallbackChainErrors,
+            audit: { worker_version: WORKER_PIPELINE_VERSION },
+          },
           200,
           corsHeaders
         );
