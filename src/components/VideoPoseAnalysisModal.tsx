@@ -563,24 +563,80 @@ interface LeverInfo {
 }
 
 function renderLeverSvgOverlay(leverAnchors: LeverAnchorsData, isUpperBody: boolean) {
-  const pt1 = isUpperBody ? (leverAnchors.shoulder_joint || leverAnchors.hip_joint) : leverAnchors.hip_joint;
-  const pt2 = isUpperBody ? (leverAnchors.elbow_joint || leverAnchors.knee_joint) : leverAnchors.knee_joint;
-  const lp = leverAnchors.load_point;
-  const fl = leverAnchors.force_line;
+  const imgW = leverAnchors.img_w ?? 1000;
+  const imgH = leverAnchors.img_h ?? 1000;
+  const toPx = (pt: { x: number; y: number }) => ({
+    x: (pt.x / 1000) * imgW,
+    y: (pt.y / 1000) * imgH,
+  });
 
-  const projectOntoForceLine = (pt: { x: number; y: number }) => {
-    if (!fl) return { x: lp.x, y: pt.y };
-    const t = (pt.x - lp.x) * fl.ux + (pt.y - lp.y) * fl.uy;
-    return { x: lp.x + t * fl.ux, y: lp.y + t * fl.uy };
+  const pt1Raw = isUpperBody ? (leverAnchors.shoulder_joint || leverAnchors.hip_joint) : leverAnchors.hip_joint;
+  const pt2Raw = isUpperBody ? (leverAnchors.elbow_joint || leverAnchors.knee_joint) : leverAnchors.knee_joint;
+  const lp = toPx(leverAnchors.load_point);
+
+  // Force line direction in real pixel space
+  let ux = 0;
+  let uy = 1;
+  if (leverAnchors.force_origin && leverAnchors.force_mode !== 'gravity_vertical') {
+    const fo = toPx(leverAnchors.force_origin);
+    const dx = lp.x - fo.x;
+    const dy = lp.y - fo.y;
+    const norm = Math.hypot(dx, dy);
+    if (norm > 1e-3) {
+      ux = dx / norm;
+      uy = dy / norm;
+    }
+  } else if (leverAnchors.force_line) {
+    const dx = leverAnchors.force_line.ux * imgW;
+    const dy = leverAnchors.force_line.uy * imgH;
+    const norm = Math.hypot(dx, dy);
+    if (norm > 1e-3) {
+      ux = dx / norm;
+      uy = dy / norm;
+    }
+  }
+
+  const projectPx = (ptPx: { x: number; y: number }, storedFoot?: { x: number; y: number } | null) => {
+    if (storedFoot) return toPx(storedFoot);
+    const t = (ptPx.x - lp.x) * ux + (ptPx.y - lp.y) * uy;
+    return { x: lp.x + t * ux, y: lp.y + t * uy };
   };
 
-  const lineStart = fl ? { x: lp.x - 1400 * fl.ux, y: lp.y - 1400 * fl.uy } : { x: lp.x, y: 0 };
-  const lineEnd = fl ? { x: lp.x + 1400 * fl.ux, y: lp.y + 1400 * fl.uy } : { x: lp.x, y: 1000 };
+  const span = Math.max(imgW, imgH) * 1.5;
+  const lineStart = { x: lp.x - span * ux, y: lp.y - span * uy };
+  const lineEnd = { x: lp.x + span * ux, y: lp.y + span * uy };
+  const baseUnit = Math.max(1, Math.min(imgW, imgH) / 500);
+
+  const renderRightAngleMarker = (
+    jointPx: { x: number; y: number },
+    footPx: { x: number; y: number },
+    color: string
+  ) => {
+    const vx = jointPx.x - footPx.x;
+    const vy = jointPx.y - footPx.y;
+    const vLen = Math.hypot(vx, vy);
+    if (vLen < baseUnit * 8) return null;
+    const nvx = vx / vLen;
+    const nvy = vy / vLen;
+    const s = baseUnit * 6;
+    const p1 = { x: footPx.x + nvx * s, y: footPx.y + nvy * s };
+    const p2 = { x: p1.x + ux * s, y: p1.y + uy * s };
+    const p3 = { x: footPx.x + ux * s, y: footPx.y + uy * s };
+    return (
+      <polyline
+        points={`${p1.x},${p1.y} ${p2.x},${p2.y} ${p3.x},${p3.y}`}
+        fill="none"
+        stroke={color}
+        strokeWidth={baseUnit * 1.4}
+        opacity={0.75}
+      />
+    );
+  };
 
   return (
     <svg
-      viewBox="0 0 1000 1000"
-      preserveAspectRatio="none"
+      viewBox={`0 0 ${imgW} ${imgH}`}
+      preserveAspectRatio="xMidYMid meet"
       className="absolute inset-0 w-full h-full pointer-events-none overflow-hidden"
     >
       <line
@@ -589,29 +645,33 @@ function renderLeverSvgOverlay(leverAnchors: LeverAnchorsData, isUpperBody: bool
         x2={lineEnd.x}
         y2={lineEnd.y}
         stroke="#FACC15"
-        strokeWidth={4}
-        strokeDasharray="14 10"
+        strokeWidth={baseUnit * 2.2}
+        strokeDasharray={`${baseUnit * 7} ${baseUnit * 5}`}
         opacity={0.92}
       />
-      {pt1 && (() => {
-        const proj = projectOntoForceLine(pt1);
+      {pt1Raw && (() => {
+        const pt1 = toPx(pt1Raw);
+        const proj = projectPx(pt1, leverAnchors.primary_foot);
         return (
           <>
-            <line x1={pt1.x} y1={pt1.y} x2={proj.x} y2={proj.y} stroke="#F59E0B" strokeWidth={5} />
-            <circle cx={pt1.x} cy={pt1.y} r={12} fill="#F59E0B" stroke="#FFFFFF" strokeWidth={3} />
+            <line x1={pt1.x} y1={pt1.y} x2={proj.x} y2={proj.y} stroke="#F59E0B" strokeWidth={baseUnit * 2.6} />
+            {renderRightAngleMarker(pt1, proj, '#F59E0B')}
+            <circle cx={pt1.x} cy={pt1.y} r={baseUnit * 6} fill="#F59E0B" stroke="#FFFFFF" strokeWidth={baseUnit * 1.5} />
           </>
         );
       })()}
-      {pt2 && (() => {
-        const proj = projectOntoForceLine(pt2);
+      {pt2Raw && (() => {
+        const pt2 = toPx(pt2Raw);
+        const proj = projectPx(pt2, leverAnchors.secondary_foot);
         return (
           <>
-            <line x1={pt2.x} y1={pt2.y} x2={proj.x} y2={proj.y} stroke="#38BDF8" strokeWidth={5} />
-            <circle cx={pt2.x} cy={pt2.y} r={12} fill="#38BDF8" stroke="#FFFFFF" strokeWidth={3} />
+            <line x1={pt2.x} y1={pt2.y} x2={proj.x} y2={proj.y} stroke="#38BDF8" strokeWidth={baseUnit * 2.6} />
+            {renderRightAngleMarker(pt2, proj, '#38BDF8')}
+            <circle cx={pt2.x} cy={pt2.y} r={baseUnit * 6} fill="#38BDF8" stroke="#FFFFFF" strokeWidth={baseUnit * 1.5} />
           </>
         );
       })()}
-      <circle cx={lp.x} cy={lp.y} r={11} fill="#FACC15" stroke="#0F172A" strokeWidth={3} />
+      <circle cx={lp.x} cy={lp.y} r={baseUnit * 5.5} fill="#FACC15" stroke="#0F172A" strokeWidth={baseUnit * 1.5} />
     </svg>
   );
 }

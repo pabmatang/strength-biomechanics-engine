@@ -5,12 +5,12 @@ const {
   mockRunLocalPoseExtraction,
   mockBuildContactSheet,
   mockExtractTightGrid,
-  mockRenderVerification,
+  mockRenderCombinedSheet,
 } = vi.hoisted(() => ({
   mockRunLocalPoseExtraction: vi.fn(),
   mockBuildContactSheet: vi.fn(),
   mockExtractTightGrid: vi.fn(),
-  mockRenderVerification: vi.fn(),
+  mockRenderCombinedSheet: vi.fn(),
 }));
 
 vi.mock('../services/localPoseEngine', () => ({
@@ -25,7 +25,7 @@ vi.mock('../services/visualAgentCanvas', async () => {
     ...actual,
     buildContactSheet: mockBuildContactSheet,
     extractTightCroppedGridFrame: mockExtractTightGrid,
-    renderVerificationImage: mockRenderVerification,
+    renderCombinedVerificationSheet: mockRenderCombinedSheet,
   };
 });
 
@@ -82,8 +82,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
-  it('clean case: skips /v1/verify-anchors (only 2 Worker calls) and returns qualitative levels', async () => {
+describe('videoAnalysisClient (Universal Visual Agent)', () => {
+  it('clean RDL case: calls /v1/verify-anchors universally, returns all_accurate=true and qualitative levels', async () => {
     vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
     vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
 
@@ -92,6 +92,7 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
       frames,
       lockedSide: 'right',
       delegateUsed: 'GPU',
+      decoderMode: 'webcodecs',
       poseLatencyMs: 300,
     });
     mockBuildContactSheet.mockResolvedValue({
@@ -104,7 +105,10 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
       gridBase64: 'ZmFrZV9ncmlk',
       cropRect: { x: 0, y: 0, w: 1, h: 1 },
       mpWristCrop100: { x: 42, y: 66 },
+      imgW: 720,
+      imgH: 1280,
     });
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -134,12 +138,14 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
               visual_reasoning: 'Mira a la izquierda; barra en X=42; cadera en X=72; rodilla en X=50.',
               stretch_anchors: {
                 load_point: { x: 42, y: 66 },
+                force_mode: 'gravity_vertical',
                 hip_joint: { x: 72, y: 46 },
                 knee_joint: { x: 50, y: 70 },
                 tension_minimal: false,
               },
               peak_anchors: {
                 load_point: { x: 49, y: 54 },
+                force_mode: 'gravity_vertical',
                 hip_joint: { x: 51, y: 48 },
                 knee_joint: { x: 50, y: 70 },
                 tension_minimal: true,
@@ -162,6 +168,22 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
           { status: 200 }
         );
       }
+      if (url.endsWith('/v1/verify-anchors')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              all_accurate: true,
+              correction_note: '',
+              stretch_corrections: {},
+              peak_corrections: {},
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 250,
+          }),
+          { status: 200 }
+        );
+      }
       throw new Error(`Unexpected call to ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -178,12 +200,14 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
       { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-rdl' }
     );
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mockRenderCombinedSheet).toHaveBeenCalledTimes(1);
     expect(res.debug_pose_audit?.agent_self_corrected).toBe(false);
+    expect(res.debug_pose_audit?.vlm_verify_s).toBeGreaterThan(0);
     expect(res.radiography?.stretch_lever_pct?.label).toContain('Demanda de Cadera: Muy Alta');
   });
 
-  it('self-verification case: bad hip_joint (d_hip < d_knee) triggers exactly 1 /v1/verify-anchors call', async () => {
+  it('Remo Dorian (upper body): calls /v1/verify-anchors universally, applies stretch_corrections, and reports vlm_verify_s > 0', async () => {
     vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
     vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
 
@@ -192,6 +216,7 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
       frames,
       lockedSide: 'right',
       delegateUsed: 'GPU',
+      decoderMode: 'webcodecs',
       poseLatencyMs: 280,
     });
     mockBuildContactSheet.mockResolvedValue({
@@ -203,9 +228,11 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
       cleanHdBase64: 'ZmFrZV9oZA==',
       gridBase64: 'ZmFrZV9ncmlk',
       cropRect: { x: 0, y: 0, w: 1, h: 1 },
-      mpWristCrop100: { x: 42, y: 66 },
+      mpWristCrop100: { x: 75, y: 50 },
+      imgW: 720,
+      imgH: 1280,
     });
-    mockRenderVerification.mockResolvedValue('ZmFrZV9hbm5vdGF0ZWQ=');
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -229,28 +256,34 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
         return new Response(
           JSON.stringify({
             data: {
-              facing_direction: 'left',
+              facing_direction: 'right',
               occluded_parts: [],
-              visual_reasoning: 'Error inicial: hip sobre el codo.',
+              visual_reasoning: 'Remo Dorian en máquina.',
               stretch_anchors: {
-                load_point: { x: 42, y: 66 },
-                hip_joint: { x: 44, y: 46 }, // d_hip=2 < d_knee=8!
-                knee_joint: { x: 50, y: 70 },
+                load_point: { x: 75, y: 50 },
+                force_mode: 'directed_axis',
+                force_origin: { x: 25, y: 48 },
+                shoulder_joint: { x: 40, y: 38 },
+                elbow_joint: { x: 58, y: 48 },
+                wrist_joint: { x: 75, y: 50 },
                 tension_minimal: false,
               },
               peak_anchors: {
-                load_point: { x: 49, y: 54 },
-                hip_joint: { x: 51, y: 48 },
-                knee_joint: { x: 50, y: 70 },
-                tension_minimal: true,
+                load_point: { x: 58, y: 52 },
+                force_mode: 'directed_axis',
+                force_origin: { x: 22, y: 50 },
+                shoulder_joint: { x: 46, y: 42 },
+                elbow_joint: { x: 40, y: 55 },
+                wrist_joint: { x: 58, y: 52 },
+                tension_minimal: false,
               },
               angles: {
-                stretch: { hip_angle: 68, knee_angle: 162 },
-                peak: { hip_angle: 176, knee_angle: 174 },
+                stretch: { elbow_angle: 160, shoulder_abduction: 35 },
+                peak: { elbow_angle: 78, shoulder_abduction: 30 },
               },
               alignment_status: { stretch: 'optimal', peak: 'optimal' },
               clinical_notes: { stretch: 'OK', peak: 'OK' },
-              primary_muscle: 'Isquiosurales (Femoral)',
+              primary_muscle: 'Espalda Alta',
               synergists: [],
               cues: [],
               moment_arm_applicable: true,
@@ -266,13 +299,12 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
         return new Response(
           JSON.stringify({
             data: {
-              needs_correction: true,
-              correction_note: 'Cadera movida al trocánter posterior X=70.',
-              corrected_anchors: {
-                load_point: { x: 42, y: 66 },
-                hip_joint: { x: 70, y: 46 },
-                knee_joint: { x: 50, y: 70 },
+              all_accurate: false,
+              correction_note: 'Corregido load_point en estiramiento hacia la empuñadura.',
+              stretch_corrections: {
+                load_point: { x: 78, y: 52 },
               },
+              peak_corrections: {},
             },
             providerUsed: 'google_ai_studio',
             modelUsed: 'gemini-3.5-flash-lite',
@@ -288,19 +320,21 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
     const res = await runHybridVideoAnalysis(
       new Blob(['fake'], { type: 'video/mp4' }),
       {
-        exerciseType: 'romanian_deadlift',
-        exerciseName: 'Peso Muerto Rumano',
-        targetMuscle: 'Isquiosurales (Femoral)',
-        loadType: 'free_weight',
+        exerciseType: 'machine_row',
+        exerciseName: 'Remo Dorian en Máquina',
+        targetMuscle: 'Espalda Alta',
+        loadType: 'machine',
       },
-      'test-verify-rdl',
-      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-rdl-v' }
+      'test-verify-dorian',
+      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-dorian' }
     );
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(mockRenderVerification).toHaveBeenCalledTimes(1);
+    expect(mockRenderCombinedSheet).toHaveBeenCalledTimes(1);
     expect(res.debug_pose_audit?.agent_self_corrected).toBe(true);
-    expect(res.radiography?.stretch_lever_anchors?.hip_joint?.x).toBe(700);
+    expect(res.debug_pose_audit?.vlm_verify_s).toBeGreaterThan(0);
+    expect(res.radiography?.stretch_lever_anchors?.load_point.x).toBe(780);
+    expect(res.alignment_frames?.[0]?.agent_verified).toBe(true);
   });
 
   it('Hip Thrust sets moment_arm_applicable=false', async () => {
@@ -324,7 +358,10 @@ describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
       gridBase64: 'ZmFrZV9ncmlk',
       cropRect: { x: 0, y: 0, w: 1, h: 1 },
       mpWristCrop100: null,
+      imgW: 720,
+      imgH: 1280,
     });
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
 
     vi.stubGlobal(
       'fetch',

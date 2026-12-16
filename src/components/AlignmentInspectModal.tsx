@@ -63,7 +63,16 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
 
   if (!frame) return null;
 
-  const overlay = frame.joint_overlay || {};
+  const rawOverlay = frame.joint_overlay || {};
+  const imgW = frame.img_w ?? 1000;
+  const imgH = frame.img_h ?? 1000;
+  const baseUnit = Math.max(1, Math.min(imgW, imgH) / 500);
+  const overlay: Record<string, [number, number]> = {};
+  for (const [k, pt] of Object.entries(rawOverlay)) {
+    if (pt) {
+      overlay[k] = [(pt[0] / 1000) * imgW, (pt[1] / 1000) * imgH];
+    }
+  }
   const arcs: AlignmentAngleArc[] = frame.angle_arcs || [];
   const badgeCls =
     frame.status === 'risk'
@@ -107,8 +116,8 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
 
             {showAngles && Object.keys(overlay).length > 0 && (
               <svg
-                viewBox="0 0 1000 1000"
-                preserveAspectRatio="none"
+                viewBox={`0 0 ${imgW} ${imgH}`}
+                preserveAspectRatio="xMidYMid meet"
                 className="absolute inset-0 w-full h-full pointer-events-none"
               >
               {/* Hip Thrust vertical shin reference line from ankle */}
@@ -117,10 +126,10 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                   x1={anklePt[0]}
                   y1={anklePt[1]}
                   x2={anklePt[0]}
-                  y2={Math.max(20, anklePt[1] - 260)}
+                  y2={Math.max(baseUnit * 10, anklePt[1] - imgH * 0.26)}
                   stroke="#94A3B8"
-                  strokeWidth={2}
-                  strokeDasharray="8 6"
+                  strokeWidth={baseUnit * 1.3}
+                  strokeDasharray={`${baseUnit * 4} ${baseUnit * 3}`}
                   strokeOpacity={0.7}
                 />
               )}
@@ -138,7 +147,7 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                     x2={p2[0]}
                     y2={p2[1]}
                     stroke={segColor}
-                    strokeWidth={3}
+                    strokeWidth={baseUnit * 1.8}
                     strokeLinecap="round"
                     strokeOpacity={0.85}
                   />
@@ -151,7 +160,11 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                   const vE = overlay[arc.vertex];
                   const vH = overlay.hip;
                   const vK = overlay.knee;
-                  if (vE && ((vH && Math.hypot(vE[0] - vH[0], vE[1] - vH[1]) < 95) || (vK && Math.hypot(vE[0] - vK[0], vE[1] - vK[1]) < 95))) {
+                  if (
+                    vE &&
+                    ((vH && Math.hypot(vE[0] - vH[0], vE[1] - vH[1]) < baseUnit * 45) ||
+                      (vK && Math.hypot(vE[0] - vK[0], vE[1] - vK[1]) < baseUnit * 45))
+                  ) {
                     return false;
                   }
                 }
@@ -161,7 +174,9 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                 const pV = overlay[arc.vertex];
                 const pB = overlay[arc.b];
                 if (!pA || !pV || !pB) return null;
-                const { path, labelPos } = buildArcSvgPath(pA, pV, pB, 44);
+                const { path, labelPos } = buildArcSvgPath(pA, pV, pB, baseUnit * 22);
+                const pillW = baseUnit * 42;
+                const pillH = baseUnit * 18;
                 return (
                   <g key={arc.id}>
                     <path
@@ -169,26 +184,26 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                       fill={arc.color}
                       fillOpacity={0.16}
                       stroke={arc.color}
-                      strokeWidth={2}
+                      strokeWidth={baseUnit * 1.3}
                       strokeOpacity={0.75}
                     />
                     <rect
-                      x={labelPos[0] - 40}
-                      y={labelPos[1] - 18}
-                      width={80}
-                      height={32}
-                      rx={10}
+                      x={labelPos[0] - pillW / 2}
+                      y={labelPos[1] - pillH / 2}
+                      width={pillW}
+                      height={pillH}
+                      rx={baseUnit * 5}
                       fill="#020617"
                       fillOpacity={0.9}
                       stroke={arc.color}
-                      strokeWidth={2}
+                      strokeWidth={baseUnit * 1.2}
                     />
                     <text
                       x={labelPos[0]}
-                      y={labelPos[1] + 4}
+                      y={labelPos[1] + baseUnit * 4}
                       textAnchor="middle"
                       fill="#F8FAFC"
-                      fontSize="22"
+                      fontSize={baseUnit * 11.5}
                       fontWeight="700"
                       fontFamily="monospace"
                     >
@@ -204,10 +219,10 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                   key={jKey}
                   cx={pt[0]}
                   cy={pt[1]}
-                  r={7}
+                  r={baseUnit * 3.8}
                   fill="#F8FAFC"
                   stroke="#020617"
-                  strokeWidth={2}
+                  strokeWidth={baseUnit * 1.2}
                 />
               ))}
               </svg>
@@ -224,9 +239,16 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
             <span>{showAngles ? 'Ver ángulos: ON' : 'Ver ángulos: OFF'}</span>
           </button>
 
-          <span className={`absolute top-3 right-3 text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${badgeCls}`}>
-            {badgeLabel}
-          </span>
+          <div className="absolute top-3 right-3 flex items-center gap-1.5">
+            {frame.agent_verified && (
+              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border bg-cyan-500/20 text-cyan-200 border-cyan-500/40">
+                Verificado por agente
+              </span>
+            )}
+            <span className={`text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full border ${badgeCls}`}>
+              {badgeLabel}
+            </span>
+          </div>
         </div>
 
         {/* Right / Bottom: Technical Phase Analysis */}

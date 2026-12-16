@@ -4,6 +4,7 @@ import {
   applyClinicalRulesPostProcess,
   KeyframeSelectionSchema,
   TechniqueAuditSchema,
+  VerifyAnchorsSchema,
   type TechniqueAudit,
 } from '../src/schemas';
 
@@ -156,5 +157,58 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(htClosed.alignment_status.peak).toBe('caution');
     expect(htClosed.peak_anchors.tension_minimal).toBe(false);
     expect(htClosed.synergists.find((s) => s.muscle_name.includes('Cuádriceps'))?.effective_set_credit).toBe(0.5);
+  });
+
+  it('supports universal force_mode, force_origin, wrist_joint and VerifyAnchorsSchema', () => {
+    const rowAudit = TechniqueAuditSchema.parse({
+      facing_direction: 'right',
+      occluded_parts: [],
+      visual_reasoning: 'Remo en máquina con tracción horizontal hacia el codo.',
+      stretch_anchors: {
+        load_point: { x: 75, y: 50 },
+        force_mode: 'directed_axis',
+        force_origin: { x: 25, y: 48 },
+        shoulder_joint: { x: 48, y: 42 },
+        elbow_joint: { x: 64, y: 50 },
+        wrist_joint: { x: 75, y: 50 },
+        tension_minimal: false,
+      },
+      peak_anchors: {
+        load_point: { x: 58, y: 52 },
+        force_mode: 'directed_axis',
+        force_origin: { x: 22, y: 50 },
+        shoulder_joint: { x: 46, y: 42 },
+        elbow_joint: { x: 40, y: 55 },
+        wrist_joint: { x: 58, y: 52 },
+        tension_minimal: false,
+      },
+      angles: {
+        stretch: { elbow_angle: 160, shoulder_abduction: 35, torso_inclination: 20 },
+        peak: { elbow_angle: 78, shoulder_abduction: 30, torso_inclination: 18 },
+      },
+      alignment_status: { stretch: 'optimal', peak: 'optimal' },
+      clinical_notes: { stretch: 'Buen estiramiento.', peak: 'Retracción completa.' },
+      primary_muscle: 'Espalda Alta',
+      synergists: [{ muscle_name: 'Bíceps Braquial', effective_set_credit: 0.25 }],
+      cues: [],
+      moment_arm_applicable: true,
+      moment_arm_assessment: 'Vector horizontal alineado al codo.',
+    });
+    expect(rowAudit.stretch_anchors.force_mode).toBe('directed_axis');
+    expect(rowAudit.stretch_anchors.force_origin).toEqual({ x: 25, y: 48 });
+    expect(rowAudit.peak_anchors.wrist_joint).toEqual({ x: 58, y: 52 });
+
+    const verify = VerifyAnchorsSchema.parse({
+      all_accurate: false,
+      correction_note: 'Ajustado hombro y codo en estiramiento.',
+      stretch_corrections: {
+        shoulder_joint: { x: 49, y: 43 },
+        elbow_joint: { x: 65, y: 51 },
+      },
+      peak_corrections: null,
+    });
+    expect(verify.all_accurate).toBe(false);
+    expect(verify.stretch_corrections?.shoulder_joint).toEqual({ x: 49, y: 43 });
+    expect(verify.peak_corrections).toEqual({});
   });
 });

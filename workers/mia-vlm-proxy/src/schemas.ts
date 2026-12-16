@@ -38,12 +38,15 @@ export const KeyframeSelectionSchema = z
 export type KeyframeSelection = z.infer<typeof KeyframeSelectionSchema>;
 
 export const FrameAnchors100Schema = z.object({
+  force_mode: z.enum(['gravity_vertical', 'directed_axis', 'axial_pad']).catch('gravity_vertical'),
   load_point: AnchorPoint100Schema.catch({ x: 50, y: 50 }),
+  force_origin: AnchorPoint100Schema.nullable().optional().default(null),
   hip_joint: AnchorPoint100Schema.nullable().optional().default(null),
   knee_joint: AnchorPoint100Schema.nullable().optional().default(null),
   shoulder_joint: AnchorPoint100Schema.nullable().optional().default(null),
   ankle_joint: AnchorPoint100Schema.nullable().optional().default(null),
   elbow_joint: AnchorPoint100Schema.nullable().optional().default(null),
+  wrist_joint: AnchorPoint100Schema.nullable().optional().default(null),
   tension_minimal: z.boolean().optional().default(false),
 });
 
@@ -94,21 +97,27 @@ export const TechniqueAuditSchema = z.object({
   occluded_parts: z.array(z.string()).catch([]),
   visual_reasoning: z.string().optional().default(''),
   stretch_anchors: FrameAnchors100Schema.catch({
+    force_mode: 'gravity_vertical',
     load_point: { x: 50, y: 50 },
+    force_origin: null,
     hip_joint: null,
     knee_joint: null,
     shoulder_joint: null,
     ankle_joint: null,
     elbow_joint: null,
+    wrist_joint: null,
     tension_minimal: false,
   }),
   peak_anchors: FrameAnchors100Schema.catch({
+    force_mode: 'gravity_vertical',
     load_point: { x: 50, y: 50 },
+    force_origin: null,
     hip_joint: null,
     knee_joint: null,
     shoulder_joint: null,
     ankle_joint: null,
     elbow_joint: null,
+    wrist_joint: null,
     tension_minimal: true,
   }),
   angles: z
@@ -177,14 +186,24 @@ export const TechniqueAuditSchema = z.object({
 
 export type TechniqueAudit = z.infer<typeof TechniqueAuditSchema>;
 
+export const AnchorCorrectionsMapSchema = z
+  .object({
+    load_point: AnchorPoint100Schema.optional(),
+    force_origin: AnchorPoint100Schema.optional(),
+    shoulder_joint: AnchorPoint100Schema.optional(),
+    elbow_joint: AnchorPoint100Schema.optional(),
+    wrist_joint: AnchorPoint100Schema.optional(),
+    hip_joint: AnchorPoint100Schema.optional(),
+    knee_joint: AnchorPoint100Schema.optional(),
+    ankle_joint: AnchorPoint100Schema.optional(),
+  })
+  .catch({});
+
 export const VerifyAnchorsSchema = z.object({
-  needs_correction: z.boolean().catch(false),
+  all_accurate: z.boolean().catch(true),
   correction_note: z.string().optional().default(''),
-  corrected_anchors: z.object({
-    load_point: AnchorPoint100Schema,
-    hip_joint: AnchorPoint100Schema.nullable().optional().default(null),
-    knee_joint: AnchorPoint100Schema.nullable().optional().default(null),
-  }),
+  stretch_corrections: AnchorCorrectionsMapSchema,
+  peak_corrections: AnchorCorrectionsMapSchema,
 });
 
 export type VerifyAnchorsResult = z.infer<typeof VerifyAnchorsSchema>;

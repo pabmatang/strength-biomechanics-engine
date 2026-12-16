@@ -56,12 +56,18 @@ Recibes 2 imágenes recortadas con CUADRÍCULA 10x10 (ejes X: 0..100 de izquierd
 Ejercicio: "${exerciseName}" (familia: "${exerciseType}", plano: "${cameraView}").
 ${kinematicsSummary ? `Resumen cinemático: ${kinematicsSummary}` : ''}
 
-REGLAS DE LECTURA ESPACIAL EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
-1. Rellena PRIMERO "facing_direction", "occluded_parts" y "visual_reasoning" describiendo dónde cae cada punto en la cuadrícula 0..100 (ej. "Mira a la izquierda; manos/barra en X=36; glúteo/cadera trasera en X=68, Y=42; rodilla en X=52, Y=64").
-2. ANCLAJES EXACTOS [0..100]:
-   - "hip_joint": trocánter mayor / vértice POSTERIOR donde el torso gira hacia el glúteo. NUNCA lo pongas sobre el codo, el pecho ni el muslo delantero.
-   - "load_point": centro exacto de las MANOS / BARRA (puedes usar la marca sutil W si está visible). NUNCA lo pongas en el borde delantero del disco ni en la cabeza.
-   - "knee_joint": centro anatómico de la rodilla (incluso si queda parcialmente detrás del disco).
+REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
+1. Rellena PRIMERO "facing_direction", "occluded_parts" y "visual_reasoning" describiendo dónde cae cada punto en la cuadrícula 0..100.
+2. SEMILLAS DE REFERENCIA (letras S, E, W, H, K, A):
+   - Las letras S (hombro), E (codo), W (muñeca/mano), H (cadera), K (rodilla), A (tobillo) muestran la estimación inicial de un detector automático. Úsalas como referencia visual en la cuadrícula 0..100: si una letra cae exactamente sobre la articulación real, conserva su posición; si está desplazada por ropa ancha, discos o la máquina, recolócala en las coordenadas exactas de la anatomía real.
+3. VECTOR DE FUERZA UNIVERSAL ("force_mode", "load_point", "force_origin"):
+   - "force_mode":
+     * "gravity_vertical": peso libre (RDL, sentadilla, curl, press con mancuernas/barra). "force_origin" = { "x": load_point.x, "y": 100 }.
+     * "directed_axis": poleas, remos en máquina, presses convergentes/divergentes, jalones. "load_point" = agarre/mano; "force_origin" = punto hacia el que tira/empuja el cable o la línea de resistencia de la máquina desde el agarre.
+     * "axial_pad": carga directa sobre cojín/pelvis (hip thrust).
+   - Devuelve TODAS las articulaciones visibles del patrón (tren inferior: shoulder_joint, hip_joint, knee_joint, ankle_joint; tren superior: shoulder_joint, elbow_joint, wrist_joint, hip_joint).
+   - "hip_joint" es el trocánter mayor / vértice POSTERIOR donde el torso gira hacia el glúteo, NUNCA el codo ni el muslo delantero.
+   - "load_point" es el centro exacto de las MANOS / AGARRE / BARRA, NUNCA el borde del disco ni la cabeza.
 3. REGLAS BIOMECÁNICAS:
    - Todos los ángulos estrictamente en [0, 180].
    - RDL ("romanian_deadlift"): "knee_angle" en stretch es OBLIGATORIO (105..180, nunca null si se ven muslo y espinilla). Si knee_angle <= 152° -> "primary_muscle": "Glúteo Mayor" (sinergista "Isquiosurales (Femoral)"); si > 152° -> "Isquiosurales (Femoral)" (sinergista "Glúteo Mayor"). Añade sinergistas reales (Erectores Espinales, Trapecio, Antebrazos / Agarre) sin duplicar el principal. En bloqueo erguido, marca "tension_minimal": true.
@@ -76,21 +82,27 @@ RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO EN ESTE ORDEN EXACTO DE CAMPOS:
   "occluded_parts": [],
   "visual_reasoning": "Mira a la izquierda; barra/manos en X=42, Y=66; trocánter/cadera trasera en X=66, Y=46; rodilla en X=50, Y=70.",
   "stretch_anchors": {
+    "force_mode": "gravity_vertical",
     "load_point": { "x": 42, "y": 66 },
+    "force_origin": { "x": 42, "y": 100 },
     "hip_joint": { "x": 66, "y": 46 },
     "knee_joint": { "x": 50, "y": 70 },
     "shoulder_joint": { "x": 38, "y": 40 },
     "ankle_joint": { "x": 52, "y": 89 },
     "elbow_joint": null,
+    "wrist_joint": { "x": 42, "y": 66 },
     "tension_minimal": false
   },
   "peak_anchors": {
+    "force_mode": "gravity_vertical",
     "load_point": { "x": 49, "y": 54 },
+    "force_origin": { "x": 49, "y": 100 },
     "hip_joint": { "x": 51, "y": 48 },
     "knee_joint": { "x": 50, "y": 70 },
     "shoulder_joint": { "x": 49, "y": 26 },
     "ankle_joint": { "x": 51, "y": 89 },
     "elbow_joint": null,
+    "wrist_joint": { "x": 49, "y": 54 },
     "tension_minimal": true
   },
   "angles": {
@@ -127,28 +139,23 @@ RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO EN ESTE ORDEN EXACTO DE CAMPOS:
 export function buildVerifyAnchorsPrompt(params: {
   exerciseFamily: string;
   facingDirection: string;
-  failedChecks: string[];
-  currentAnchorsJson: string;
+  stretchAnchorsJson: string;
+  peakAnchorsJson: string;
 }): string {
-  return `Observa la imagen con los marcadores YA DIBUJADOS sobre la cuadrícula 0–100:
-- Línea amarilla discontinua = load_point (barra/manos)
-- Círculo naranja etiquetado CADERA = hip_joint
-- Círculo cian etiquetado RODILLA = knee_joint
+  return `Eres un auditor visual de biomecánica. Revisa los marcadores ya dibujados en A: ESTIRAMIENTO (mitad izquierda) y B: BLOQUEO (mitad derecha) sobre sus cuadrículas 0..100 independientes (ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}"):
+1. ¿Cada punto del esqueleto (S=hombro, E=codo, W=muñeca, H=cadera, K=rodilla, A=tobillo) cae exactamente sobre el centro de la articulación anatómica real (no sobre ropa flotante, el fondo, el codo en lugar de la cadera, o un disco)?
+2. ¿La línea amarilla discontinua pasa exactamente por el agarre/barra (load_point) y sigue la dirección real de la gravedad (peso libre) o del cable/palanca de la máquina (force_origin)?
 
-Contexto: ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}".
-Chequeos geométricos fallidos: ${params.failedChecks.join('; ')}.
-Coordenadas actuales: ${params.currentAnchorsJson}.
+Coordenadas actuales A (stretch): ${params.stretchAnchorsJson}
+Coordenadas actuales B (peak): ${params.peakAnchorsJson}
 
-Comprueba visualmente cada marcador: si el círculo naranja CADERA está sobre el codo, torso o muslo delantero, o la línea amarilla está en el borde del disco/cabeza en lugar de las manos/barra, devuelve las coordenadas corregidas exactas { "x": 0..100, "y": 0..100 } leyendo la cuadrícula.
-
-RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO:
+Devuelve JSON estricto indicando SOLO los puntos a mover en 0..100 (si todo es preciso, deja stretch_corrections y peak_corrections vacíos {} y "all_accurate": true):
 {
-  "needs_correction": true,
-  "correction_note": "Movida CADERA al trocánter posterior y barra al centro de las manos.",
-  "corrected_anchors": {
-    "load_point": { "x": 42, "y": 66 },
-    "hip_joint": { "x": 66, "y": 46 },
-    "knee_joint": { "x": 50, "y": 70 }
-  }
+  "all_accurate": false,
+  "correction_note": "Ajustado S al hombro cercano y force_origin hacia la polea.",
+  "stretch_corrections": {
+    "shoulder_joint": { "x": 58, "y": 32 }
+  },
+  "peak_corrections": {}
 }`;
 }

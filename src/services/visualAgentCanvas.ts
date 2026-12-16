@@ -30,6 +30,8 @@ export interface TightGridFrameResult {
   gridBase64: string;
   cropRect: CropRect;
   mpWristCrop100: Point2D | null;
+  imgW: number;
+  imgH: number;
 }
 
 export function mapCrop100ToOrig1000(pt: Point2D, cropRect: CropRect): Point2D {
@@ -207,10 +209,71 @@ export function renderGridOverlay(
   ctx.restore();
 }
 
+export function renderGridWithSeeds(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  frame: PoseLandmarkFrame | undefined,
+  cropRect: CropRect,
+  exerciseFamily: string
+): void {
+  renderGridOverlay(canvas, ctx, null);
+  if (!frame) return;
+
+  const isLower =
+    exerciseFamily === 'hip_hinge' ||
+    exerciseFamily === 'hip_thrust' ||
+    exerciseFamily === 'squat' ||
+    exerciseFamily === 'isolation_knee';
+
+  const seedDefs: Array<{ key: keyof PoseLandmarkFrame['joints']; label: string }> = isLower
+    ? [
+        { key: 'shoulder', label: 'S' },
+        { key: 'hip', label: 'H' },
+        { key: 'knee', label: 'K' },
+        { key: 'ankle', label: 'A' },
+        { key: 'wrist', label: 'W' },
+      ]
+    : [
+        { key: 'shoulder', label: 'S' },
+        { key: 'elbow', label: 'E' },
+        { key: 'wrist', label: 'W' },
+        { key: 'hip', label: 'H' },
+      ];
+
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.save();
+  for (const { key, label } of seedDefs) {
+    const pt = frame.joints[key];
+    if (!pt || pt.score < 0.45) continue;
+    const c100 = mapOrig1000ToCrop100({ x: pt.x * 1000, y: pt.y * 1000 }, cropRect);
+    const sx = (c100.x / 100) * w;
+    const sy = (c100.y / 100) * h;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#020617';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+    ctx.fillRect(sx + 6, sy - 7, 13, 14);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, sx + 12.5, sy);
+  }
+  ctx.restore();
+}
+
 export async function extractTightCroppedGridFrame(
   videoUrl: string,
   absTimestampSec: number,
-  frame: PoseLandmarkFrame | undefined
+  frame: PoseLandmarkFrame | undefined,
+  exerciseFamily: string = 'general'
 ): Promise<TightGridFrameResult> {
   const video = await new Promise<HTMLVideoElement>((resolve, reject) => {
     const v = document.createElement('video');
@@ -266,7 +329,7 @@ export async function extractTightCroppedGridFrame(
     const sw = Math.max(64, Math.round(cropRect.w * vw));
     const sh = Math.max(64, Math.round(cropRect.h * vh));
 
-    const gScale = Math.min(1, 720 / Math.max(sw, sh));
+    const gScale = Math.min(1, 640 / Math.max(sw, sh));
     const gCanvas = document.createElement('canvas');
     gCanvas.width = Math.max(120, Math.round(sw * gScale));
     gCanvas.height = Math.max(120, Math.round(sh * gScale));
@@ -282,10 +345,17 @@ export async function extractTightCroppedGridFrame(
       );
     }
 
-    renderGridOverlay(gCanvas, gCtx, mpWristCrop100);
-    const gridBase64 = (gCanvas.toDataURL('image/jpeg', 0.85).split(',')[1] || '');
+    renderGridWithSeeds(gCanvas, gCtx, frame, cropRect, exerciseFamily);
+    const gridBase64 = (gCanvas.toDataURL('image/jpeg', 0.80).split(',')[1] || '');
 
-    return { cleanHdBase64, gridBase64, cropRect, mpWristCrop100 };
+    return {
+      cleanHdBase64,
+      gridBase64,
+      cropRect,
+      mpWristCrop100,
+      imgW: hdCanvas.width,
+      imgH: hdCanvas.height,
+    };
   } finally {
     video.src = '';
   }
@@ -371,4 +441,190 @@ export async function renderVerificationImage(
 
   ctx.restore();
   return canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
+}
+
+export interface VerificationAnchorSet {
+  load_point: Point2D;
+  force_origin?: Point2D | null;
+  shoulder_joint?: Point2D | null;
+  elbow_joint?: Point2D | null;
+  wrist_joint?: Point2D | null;
+  hip_joint?: Point2D | null;
+  knee_joint?: Point2D | null;
+  ankle_joint?: Point2D | null;
+}
+
+function drawHalfVerificationPanel(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  offsetX: number,
+  panelW: number,
+  panelH: number,
+  badgeTitle: string,
+  anchors: VerificationAnchorSet,
+  isUpper: boolean
+): void {
+  const scale = Math.min(panelW / Math.max(1, img.naturalWidth), panelH / Math.max(1, img.naturalHeight));
+  const dw = img.naturalWidth * scale;
+  const dh = img.naturalHeight * scale;
+  const dx = offsetX + (panelW - dw) / 2;
+  const dy = (panelH - dh) / 2;
+
+  ctx.drawImage(img, dx, dy, dw, dh);
+
+  const px = (x100: number) => dx + (x100 / 100) * dw;
+  const py = (y100: number) => dy + (y100 / 100) * dh;
+
+  // Badge header
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+  ctx.fillRect(offsetX + 8, 8, 148, 22);
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(offsetX + 8, 8, 148, 22);
+  ctx.fillStyle = '#F8FAFC';
+  ctx.font = 'bold 12px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badgeTitle, offsetX + 14, 19);
+
+  // Force line (yellow dashed)
+  const lp = anchors.load_point;
+  const fo = anchors.force_origin || { x: lp.x, y: 100 };
+  const vx = fo.x - lp.x;
+  const vy = fo.y - lp.y;
+  const vLen = Math.hypot(vx, vy) || 1;
+  const ux = vx / vLen;
+  const uy = vy / vLen;
+
+  ctx.save();
+  ctx.strokeStyle = '#FACC15';
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  ctx.moveTo(px(lp.x - 120 * ux), py(lp.y - 120 * uy));
+  ctx.lineTo(px(lp.x + 120 * ux), py(lp.y + 120 * uy));
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Skeleton segments
+  const segPairs: Array<[Point2D | null | undefined, Point2D | null | undefined]> = isUpper
+    ? [
+        [anchors.hip_joint, anchors.shoulder_joint],
+        [anchors.shoulder_joint, anchors.elbow_joint],
+        [anchors.elbow_joint, anchors.wrist_joint || anchors.load_point],
+      ]
+    : [
+        [anchors.shoulder_joint, anchors.hip_joint],
+        [anchors.hip_joint, anchors.knee_joint],
+        [anchors.knee_joint, anchors.ankle_joint],
+      ];
+
+  ctx.strokeStyle = '#E2E8F0';
+  ctx.lineWidth = 2;
+  for (const [p1, p2] of segPairs) {
+    if (p1 && p2) {
+      ctx.beginPath();
+      ctx.moveTo(px(p1.x), py(p1.y));
+      ctx.lineTo(px(p2.x), py(p2.y));
+      ctx.stroke();
+    }
+  }
+
+  // Moment-arm perpendiculars (orange primary, cyan secondary)
+  const p1 = isUpper ? anchors.shoulder_joint : anchors.hip_joint;
+  const p2 = isUpper ? anchors.elbow_joint : anchors.knee_joint;
+  const drawPerp = (pt: Point2D | null | undefined, color: string) => {
+    if (!pt) return;
+    const fx = px(lp.x);
+    const fy = py(lp.y);
+    const ex = px(fo.x);
+    const ey = py(fo.y);
+    const dxL = ex - fx;
+    const dyL = ey - fy;
+    const len2 = dxL * dxL + dyL * dyL || 1;
+    const jx = px(pt.x);
+    const jy = py(pt.y);
+    const t = ((jx - fx) * dxL + (jy - fy) * dyL) / len2;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(jx, jy);
+    ctx.lineTo(fx + t * dxL, fy + t * dyL);
+    ctx.stroke();
+  };
+  drawPerp(p1, '#F59E0B');
+  drawPerp(p2, '#38BDF8');
+
+  // Labeled joints
+  const nodes: Array<{ pt?: Point2D | null; label: string; color: string }> = [
+    { pt: anchors.shoulder_joint, label: 'S', color: isUpper ? '#F59E0B' : '#FFFFFF' },
+    { pt: anchors.elbow_joint, label: 'E', color: isUpper ? '#38BDF8' : '#FFFFFF' },
+    { pt: anchors.wrist_joint || anchors.load_point, label: 'W', color: '#FACC15' },
+    { pt: anchors.hip_joint, label: 'H', color: !isUpper ? '#F59E0B' : '#FFFFFF' },
+    { pt: anchors.knee_joint, label: 'K', color: !isUpper ? '#38BDF8' : '#FFFFFF' },
+    { pt: anchors.ankle_joint, label: 'A', color: '#FFFFFF' },
+  ];
+
+  for (const n of nodes) {
+    if (!n.pt) continue;
+    const nx = px(n.pt.x);
+    const ny = py(n.pt.y);
+    ctx.fillStyle = n.color;
+    ctx.strokeStyle = '#020617';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(nx, ny, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#020617';
+    ctx.fillRect(nx + 7, ny - 7, 13, 14);
+    ctx.fillStyle = n.color;
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(n.label, nx + 13.5, ny);
+  }
+  ctx.restore();
+}
+
+export async function renderCombinedVerificationSheet(
+  stretchGridB64: string,
+  peakGridB64: string,
+  stretchProposal: VerificationAnchorSet,
+  peakProposal: VerificationAnchorSet,
+  exerciseFamily: string
+): Promise<string> {
+  const loadImg = (b64: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('No se pudo cargar imagen para hoja de auditoría.'));
+      im.src = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
+    });
+
+  const [imgA, imgB] = await Promise.all([loadImg(stretchGridB64), loadImg(peakGridB64)]);
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D no disponible.');
+
+  ctx.fillStyle = '#020617';
+  ctx.fillRect(0, 0, 1024, 512);
+
+  const isUpper =
+    exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
+
+  drawHalfVerificationPanel(ctx, imgA, 0, 512, 512, 'A: ESTIRAMIENTO', stretchProposal, isUpper);
+  drawHalfVerificationPanel(ctx, imgB, 512, 512, 512, 'B: BLOQUEO', peakProposal, isUpper);
+
+  // Center divider
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(512, 0);
+  ctx.lineTo(512, 512);
+  ctx.stroke();
+
+  return canvas.toDataURL('image/jpeg', 0.80).split(',')[1] || '';
 }

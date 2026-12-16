@@ -67,13 +67,22 @@ const AnalyzeTechniqueRequestSchema = z
     kinematicsSummary: v.kinematicsSummary || v.localSummary,
   }));
 
-const VerifyAnchorsRequestSchema = z.object({
-  annotatedGridBase64: z.string().min(32),
-  exerciseFamily: z.string().default('romanian_deadlift'),
-  facingDirection: z.string().default('left'),
-  failedChecks: z.array(z.string()).default([]),
-  currentAnchors: z.record(z.unknown()).default({}),
-});
+const VerifyAnchorsRequestSchema = z
+  .object({
+    combinedSheetBase64: z.string().min(32).optional(),
+    annotatedGridBase64: z.string().min(32).optional(),
+    exerciseFamily: z.string().default('general'),
+    facingDirection: z.string().default('left'),
+    stretchAnchors: z.record(z.unknown()).default({}),
+    peakAnchors: z.record(z.unknown()).default({}),
+  })
+  .transform((v) => ({
+    imageB64: v.combinedSheetBase64 || v.annotatedGridBase64 || '',
+    exerciseFamily: v.exerciseFamily,
+    facingDirection: v.facingDirection,
+    stretchAnchors: v.stretchAnchors,
+    peakAnchors: v.peakAnchors,
+  }));
 
 function buildCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin') || '*';
@@ -190,13 +199,13 @@ export default {
         const prompt = buildVerifyAnchorsPrompt({
           exerciseFamily: reqData.exerciseFamily,
           facingDirection: reqData.facingDirection,
-          failedChecks: reqData.failedChecks,
-          currentAnchorsJson: JSON.stringify(reqData.currentAnchors),
+          stretchAnchorsJson: JSON.stringify(reqData.stretchAnchors),
+          peakAnchorsJson: JSON.stringify(reqData.peakAnchors),
         });
         const result = await callVlmWithFallback({
           env,
           prompt,
-          imagesBase64: [reqData.annotatedGridBase64],
+          imagesBase64: [reqData.imageB64],
           schema: VerifyAnchorsSchema,
         });
         return jsonResponse(

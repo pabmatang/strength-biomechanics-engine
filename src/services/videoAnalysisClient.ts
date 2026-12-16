@@ -28,10 +28,14 @@ import {
   buildContactSheet,
   extractTightCroppedGridFrame,
   mapCrop100ToOrig1000,
-  renderVerificationImage,
+  renderCombinedVerificationSheet,
   type CropRect,
   type Point2D,
 } from './visualAgentCanvas';
+import {
+  computeInternalAngleDegPx,
+  computePixelMomentArmMetrics,
+} from './geometryMath';
 
 export interface HybridAnalysisOptions extends BiomechanicsAnalysisOptions {
   videoUrl?: string;
@@ -56,11 +60,14 @@ export interface KeyframeSelectionApiResponse {
 
 export interface FrameAnchors100 {
   load_point: Point2D;
+  force_mode?: 'gravity_vertical' | 'directed_axis' | 'axial_pad';
+  force_origin?: Point2D | null;
   hip_joint?: Point2D | null;
   knee_joint?: Point2D | null;
   shoulder_joint?: Point2D | null;
   ankle_joint?: Point2D | null;
   elbow_joint?: Point2D | null;
+  wrist_joint?: Point2D | null;
   tension_minimal?: boolean;
 }
 
@@ -118,20 +125,29 @@ export interface TechniqueAuditApiResponse {
   fallbackChainErrors?: string[];
 }
 
+export interface AnchorCorrections100 {
+  load_point?: Point2D | null;
+  force_origin?: Point2D | null;
+  shoulder_joint?: Point2D | null;
+  elbow_joint?: Point2D | null;
+  wrist_joint?: Point2D | null;
+  hip_joint?: Point2D | null;
+  knee_joint?: Point2D | null;
+  ankle_joint?: Point2D | null;
+}
+
 export interface VerifyAnchorsApiResponse {
   data: {
-    needs_correction: boolean;
+    all_accurate: boolean;
     correction_note: string;
-    corrected_anchors: {
-      load_point: Point2D;
-      hip_joint?: Point2D | null;
-      knee_joint?: Point2D | null;
-    };
+    stretch_corrections?: AnchorCorrections100 | null;
+    peak_corrections?: AnchorCorrections100 | null;
   };
   providerUsed: string;
   modelUsed: string;
   latencyMs: number;
   fallbackErrors?: string[];
+  fallbackChainErrors?: string[];
 }
 
 function readEnvVar(name: string): string {
@@ -148,7 +164,7 @@ export function getAnalysisEngineMode(): 'edge_vlm' | 'cerebrium' {
   return raw === 'cerebrium' ? 'cerebrium' : 'edge_vlm';
 }
 
-const DEFAULT_VLM_WORKER_URL = 'https://080205b2-mia-vlm-proxy.pablo-mateos.workers.dev';
+const DEFAULT_VLM_WORKER_URL = 'https://mia-vlm-proxy.pablo-mateos.workers.dev';
 
 function getWorkerConfig(): { workerUrl: string; clientToken: string } {
   const workerUrl = (readEnvVar('VITE_VLM_WORKER_URL') || DEFAULT_VLM_WORKER_URL)
@@ -256,74 +272,71 @@ export function evaluateStretchAnchorGuards(params: {
   return failed;
 }
 
+function applyAnchorCorrections(
+  base: FrameAnchors100,
+  corr?: AnchorCorrections100 | null
+): FrameAnchors100 {
+  if (!corr) return base;
+  const clampPt = (pt?: Point2D | null, fallback?: Point2D | null): Point2D | null | undefined => {
+    if (!pt) return fallback;
+    return { x: clamp100(pt.x), y: clamp100(pt.y) };
+  };
+  return {
+    ...base,
+    load_point: clampPt(corr.load_point, base.load_point) || base.load_point,
+    force_origin: clampPt(corr.force_origin, base.force_origin),
+    shoulder_joint: clampPt(corr.shoulder_joint, base.shoulder_joint),
+    elbow_joint: clampPt(corr.elbow_joint, base.elbow_joint),
+    wrist_joint: clampPt(corr.wrist_joint, base.wrist_joint),
+    hip_joint: clampPt(corr.hip_joint, base.hip_joint),
+    knee_joint: clampPt(corr.knee_joint, base.knee_joint),
+    ankle_joint: clampPt(corr.ankle_joint, base.ankle_joint),
+  };
+}
+
 export function computeQualitativeMomentArmLabel(
   anchors1000: LeverAnchorsData,
   exerciseFamily: string
-): { primaryPct: number; secondaryPct: number; label: string } {
-  if (anchors1000.tension_minimal) {
-    return {
-      primaryPct: 50,
-      secondaryPct: 50,
-      label: 'Carga alineada sobre el eje · Tensión mecánica mínima',
-    };
-  }
+): {
+  primaryPct: number;
+  secondaryPct: number;
+  label: string;
+  primaryFoot: Point2D | null;
+  secondaryFoot: Point2D | null;
+} {
+  const imgW = anchors1000.img_w ?? 1000;
+  const imgH = anchors1000.img_h ?? 1000;
+  const isUpper =
+    exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
 
-  const lp = anchors1000.load_point;
-  const isUpper = exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
+  const primaryJoint = isUpper
+    ? anchors1000.shoulder_joint ?? null
+    : exerciseFamily === 'squat'
+    ? anchors1000.knee_joint ?? null
+    : anchors1000.hip_joint ?? null;
+  const secondaryJoint = isUpper
+    ? anchors1000.elbow_joint ?? null
+    : exerciseFamily === 'squat'
+    ? anchors1000.hip_joint ?? null
+    : anchors1000.knee_joint ?? null;
 
-  if (isUpper && anchors1000.shoulder_joint && anchors1000.elbow_joint) {
-    const fl = anchors1000.force_line;
-    const dSh = fl
-      ? Math.abs((anchors1000.shoulder_joint.x - lp.x) * fl.uy - (anchors1000.shoulder_joint.y - lp.y) * fl.ux)
-      : Math.abs(anchors1000.shoulder_joint.x - lp.x);
-    const dEl = fl
-      ? Math.abs((anchors1000.elbow_joint.x - lp.x) * fl.uy - (anchors1000.elbow_joint.y - lp.y) * fl.ux)
-      : Math.abs(anchors1000.elbow_joint.x - lp.x);
-    const eps = 35;
-    const p1 = Math.round(((dSh + eps) / (dSh + dEl + 2 * eps)) * 100);
-    const p2 = 100 - p1;
-    const ratio = (dSh + eps) / Math.max(1, dSh + dEl + 2 * eps);
-    const label =
-      ratio >= 0.72
-        ? 'Demanda de Hombro: Muy Alta · Demanda de Codo: Baja'
-        : ratio >= 0.58
-        ? 'Demanda de Hombro: Alta · Demanda de Codo: Moderada'
-        : ratio >= 0.42
-        ? 'Demanda de Hombro: Equilibrada · Demanda de Codo: Equilibrada'
-        : 'Demanda de Hombro: Moderada · Demanda de Codo: Alta';
-    return { primaryPct: p1, secondaryPct: p2, label };
-  }
-
-  if (anchors1000.hip_joint && anchors1000.knee_joint) {
-    const dHip = Math.abs(anchors1000.hip_joint.x - lp.x);
-    const dKnee = Math.abs(anchors1000.knee_joint.x - lp.x);
-    const eps = 35;
-    const ratio = (dHip + eps) / Math.max(1, dHip + dKnee + 2 * eps);
-    const pHip = Math.round(ratio * 100);
-    const pKnee = 100 - pHip;
-
-    let label: string;
-    if (ratio >= 0.72) {
-      label = 'Demanda de Cadera: Muy Alta · Demanda de Rodilla: Baja';
-    } else if (ratio >= 0.58) {
-      label = 'Demanda de Cadera: Alta · Demanda de Rodilla: Moderada';
-    } else if (ratio >= 0.42) {
-      label = 'Demanda de Cadera: Equilibrada · Demanda de Rodilla: Equilibrada';
-    } else {
-      label = 'Demanda de Cadera: Moderada · Demanda de Rodilla: Alta';
-    }
-
-    return {
-      primaryPct: exerciseFamily === 'squat' ? pKnee : pHip,
-      secondaryPct: exerciseFamily === 'squat' ? pHip : pKnee,
-      label,
-    };
-  }
+  const metrics = computePixelMomentArmMetrics({
+    loadPoint: anchors1000.load_point,
+    forceOrigin: anchors1000.force_origin ?? null,
+    primaryJoint,
+    secondaryJoint,
+    exerciseFamily,
+    tensionMinimal: Boolean(anchors1000.tension_minimal),
+    imgW,
+    imgH,
+  });
 
   return {
-    primaryPct: 68,
-    secondaryPct: 32,
-    label: 'Demanda Principal: Alta · Secundaria: Moderada',
+    primaryPct: metrics.primaryPct,
+    secondaryPct: metrics.secondaryPct,
+    label: metrics.qualitativeLabel,
+    primaryFoot: metrics.primaryFootNorm1000,
+    secondaryFoot: metrics.secondaryFootNorm1000,
   };
 }
 
@@ -332,7 +345,9 @@ function remapAnchors100ToOrig1000(
   cropRect: CropRect,
   mpFrame: PoseLandmarkFrame | undefined,
   exerciseFamily: string,
-  isStretch: boolean
+  isStretch: boolean,
+  imgW: number,
+  imgH: number
 ): LeverAnchorsData {
   const mapOpt = (pt?: Point2D | null): Point2D | null => {
     if (!pt) return null;
@@ -341,11 +356,13 @@ function remapAnchors100ToOrig1000(
   };
 
   const loadPoint = mapOpt(anchors100.load_point) || { x: 500, y: 500 };
+  const forceOrigin = mapOpt(anchors100.force_origin);
   let hipJoint = mapOpt(anchors100.hip_joint);
   let kneeJoint = mapOpt(anchors100.knee_joint);
   let shoulderJoint = mapOpt(anchors100.shoulder_joint);
   const ankleJoint = mapOpt(anchors100.ankle_joint);
   let elbowJoint = mapOpt(anchors100.elbow_joint);
+  const wristJoint = mapOpt(anchors100.wrist_joint);
   const mpJoints = mpFrame?.joints;
 
   // Final safety clamp: hip_y < knee_y
@@ -372,42 +389,56 @@ function remapAnchors100ToOrig1000(
     }
   }
 
-  // Anchor upper-body shoulder & elbow to MediaPipe lockedSide if missing or drifted > 60
+  // Anchor upper-body shoulder & elbow to MediaPipe lockedSide if missing or drifted > 80
   const isUpper = exerciseFamily === 'push' || exerciseFamily === 'pull' || exerciseFamily === 'isolation_elbow';
   if (isUpper && mpJoints) {
-    if (mpJoints.shoulder.score >= 0.4) {
+    if (mpJoints.shoulder.score >= 0.45) {
       const mpSh = { x: clamp1000(mpJoints.shoulder.x * 1000), y: clamp1000(mpJoints.shoulder.y * 1000) };
-      if (!shoulderJoint || Math.hypot(shoulderJoint.x - mpSh.x, shoulderJoint.y - mpSh.y) > 60) {
+      if (!shoulderJoint || Math.hypot(shoulderJoint.x - mpSh.x, shoulderJoint.y - mpSh.y) > 80) {
         shoulderJoint = mpSh;
       }
     }
-    if (mpJoints.elbow.score >= 0.4) {
+    if (mpJoints.elbow.score >= 0.45) {
       const mpEl = { x: clamp1000(mpJoints.elbow.x * 1000), y: clamp1000(mpJoints.elbow.y * 1000) };
-      if (!elbowJoint || Math.hypot(elbowJoint.x - mpEl.x, elbowJoint.y - mpEl.y) > 60) {
+      if (!elbowJoint || Math.hypot(elbowJoint.x - mpEl.x, elbowJoint.y - mpEl.y) > 80) {
         elbowJoint = mpEl;
       }
     }
   }
 
   let forceLine: { ux: number; uy: number } | null = null;
-  if (exerciseFamily === 'pull' && shoulderJoint && elbowJoint) {
+  if (forceOrigin && anchors100.force_mode !== 'gravity_vertical') {
+    const dx = loadPoint.x - forceOrigin.x;
+    const dy = loadPoint.y - forceOrigin.y;
+    const norm = Math.hypot(dx, dy);
+    if (norm > 10) {
+      forceLine = { ux: Number((dx / norm).toFixed(4)), uy: Number((dy / norm).toFixed(4)) };
+    }
+  } else if (exerciseFamily === 'pull' && shoulderJoint && elbowJoint) {
     const rawDx = loadPoint.x - elbowJoint.x;
     const rawDy = (loadPoint.y - elbowJoint.y) * 0.35;
     const norm = Math.hypot(rawDx, rawDy);
     const ux = norm > 10 ? rawDx / norm : loadPoint.x <= shoulderJoint.x ? -1 : 1;
     const uy = norm > 10 ? rawDy / norm : 0;
     forceLine = { ux: Number(ux.toFixed(4)), uy: Number(uy.toFixed(4)) };
+  } else {
+    forceLine = { ux: 0, uy: 1 };
   }
 
   return {
     load_point: loadPoint,
+    force_mode: anchors100.force_mode ?? 'gravity_vertical',
+    force_origin: forceOrigin,
     hip_joint: hipJoint,
     knee_joint: kneeJoint,
     shoulder_joint: shoulderJoint,
     ankle_joint: ankleJoint,
     elbow_joint: elbowJoint,
+    wrist_joint: wristJoint,
     tension_minimal: Boolean(anchors100.tension_minimal),
     force_line: forceLine,
+    img_w: imgW,
+    img_h: imgH,
   };
 }
 
@@ -430,33 +461,55 @@ function buildFrameAnglesAndArcs(
   frame: PoseLandmarkFrame | undefined,
   overlay1000: Record<string, [number, number]>,
   vlmAlign: FrameAnglesEval | undefined,
-  isUpperBody: boolean
+  isUpperBody: boolean,
+  imgW: number,
+  imgH: number,
+  cameraView: 'lateral' | 'oblique' | 'frontal' | 'rear_oblique'
 ): {
   angles: Record<string, number>;
   arcs: AlignmentAngleArc[];
 } {
   const angles: Record<string, number> = {};
   const arcs: AlignmentAngleArc[] = [];
+  const toPt = (k: string): Point2D | null =>
+    overlay1000[k] ? { x: overlay1000[k][0], y: overlay1000[k][1] } : null;
 
-  const mpElbow = frame
-    ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.elbow, frame.joints.wrist))
-    : null;
-  const mpHip = frame
-    ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.hip, frame.joints.knee))
-    : null;
-  const mpKnee = frame
-    ? Math.round(computeAngleDeg(frame.joints.hip, frame.joints.knee, frame.joints.ankle))
-    : null;
+  const sh = toPt('shoulder');
+  const el = toPt('elbow');
+  const wr = toPt('wrist');
+  const hp = toPt('hip');
+  const kn = toPt('knee');
+  const ak = toPt('ankle');
 
-  const elbowDeg =
-    vlmAlign?.elbow_angle ??
-    (overlay1000.shoulder && overlay1000.elbow && overlay1000.wrist ? mpElbow : null);
-  const hipDeg =
-    vlmAlign?.hip_angle ??
-    (overlay1000.shoulder && overlay1000.hip && overlay1000.knee ? mpHip : null);
-  const kneeDeg =
-    vlmAlign?.knee_angle ??
-    (overlay1000.hip && overlay1000.knee && overlay1000.ankle ? mpKnee : null);
+  const pxElbow =
+    sh && el && wr
+      ? Math.round(computeInternalAngleDegPx(sh, el, wr, imgW, imgH))
+      : frame
+      ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.elbow, frame.joints.wrist))
+      : null;
+  const pxHip =
+    sh && hp && kn
+      ? Math.round(computeInternalAngleDegPx(sh, hp, kn, imgW, imgH))
+      : frame
+      ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.hip, frame.joints.knee))
+      : null;
+  const pxKnee =
+    hp && kn && ak
+      ? Math.round(computeInternalAngleDegPx(hp, kn, ak, imgW, imgH))
+      : frame
+      ? Math.round(computeAngleDeg(frame.joints.hip, frame.joints.knee, frame.joints.ankle))
+      : null;
+
+  const useVlm = cameraView === 'frontal';
+  const elbowDeg = useVlm
+    ? vlmAlign?.elbow_angle ?? pxElbow
+    : pxElbow ?? vlmAlign?.elbow_angle ?? null;
+  const hipDeg = useVlm
+    ? vlmAlign?.hip_angle ?? pxHip
+    : pxHip ?? vlmAlign?.hip_angle ?? null;
+  const kneeDeg = useVlm
+    ? vlmAlign?.knee_angle ?? pxKnee
+    : pxKnee ?? vlmAlign?.knee_angle ?? null;
   const shAbdDeg = vlmAlign?.shoulder_abduction ?? null;
 
   if (elbowDeg !== null) angles.elbow = elbowDeg;
@@ -464,7 +517,7 @@ function buildFrameAnglesAndArcs(
   if (!isUpperBody && hipDeg !== null) angles.hip = hipDeg;
   if (!isUpperBody && kneeDeg !== null) angles.knee = kneeDeg;
 
-  if (elbowDeg !== null && overlay1000.shoulder && overlay1000.elbow && overlay1000.wrist) {
+  if (elbowDeg !== null && sh && el && wr) {
     arcs.push({
       id: 'elbow',
       label: 'Codo',
@@ -475,7 +528,7 @@ function buildFrameAnglesAndArcs(
       color: '#38BDF8',
     });
   }
-  if (!isUpperBody && hipDeg !== null && overlay1000.shoulder && overlay1000.hip && overlay1000.knee) {
+  if (!isUpperBody && hipDeg !== null && sh && hp && kn) {
     arcs.push({
       id: 'hip',
       label: 'Cadera',
@@ -486,7 +539,7 @@ function buildFrameAnglesAndArcs(
       color: '#F59E0B',
     });
   }
-  if (!isUpperBody && kneeDeg !== null && overlay1000.hip && overlay1000.knee && overlay1000.ankle) {
+  if (!isUpperBody && kneeDeg !== null && hp && kn && ak) {
     arcs.push({
       id: 'knee',
       label: 'Rodilla',
@@ -654,10 +707,10 @@ export async function runHybridVideoAnalysis(
     onProgress?.('Analizando movimiento local', 10);
     const poseOutput = await runLocalPoseExtraction({
       videoUrl,
+      videoBlob,
       trimStart,
       trimEnd,
-      targetFps: 14,
-      maxHeight: 384,
+      targetFps: 8,
       signal: options?.signal,
       onProgress: (stage, pct) => {
         onProgress?.(stage, Math.min(55, Math.max(10, Math.round(10 + pct * 0.45))));
@@ -816,8 +869,8 @@ export async function runHybridVideoAnalysis(
     const peakTimeSec = Math.max(0, peakAbsSec - t0);
 
     const [stretchVisual, peakVisual] = await Promise.all([
-      extractTightCroppedGridFrame(videoUrl, stretchAbsSec, frames[stretchIdx]),
-      extractTightCroppedGridFrame(videoUrl, peakAbsSec, frames[peakIdx]),
+      extractTightCroppedGridFrame(videoUrl, stretchAbsSec, frames[stretchIdx], exerciseFamily),
+      extractTightCroppedGridFrame(videoUrl, peakAbsSec, frames[peakIdx], exerciseFamily),
     ]);
 
     // 5. POST /v1/analyze-technique + Draw -> Look -> Fix Loop (max 1 retry)
@@ -858,65 +911,47 @@ export async function runHybridVideoAnalysis(
         stretchAnchors100 = { ...techniqueResult.stretch_anchors };
         peakAnchors100 = { ...techniqueResult.peak_anchors };
 
-        // Evaluate Geometric Guards on stretch_anchors (Draw -> Look -> Fix, max 1 retry)
-        const failedChecks = evaluateStretchAnchorGuards({
-          anchors100: stretchAnchors100,
-          exerciseFamily,
-          facingDirection: techniqueResult.facing_direction,
-          occludedParts: techniqueResult.occluded_parts || [],
-          mpWristCrop100: stretchVisual.mpWristCrop100,
-          momentArmApplicable: techniqueResult.moment_arm_applicable,
-        });
-
-        if (failedChecks.length > 0) {
+        // Universal Visual Self-Verification (Draw -> Look -> Fix in 1 call for ALL exercises)
+        try {
           onProgress?.('Autoverificando anclajes visuales', 93);
-          const annotatedGridB64 = await renderVerificationImage(stretchVisual.gridBase64, {
-            load_point: stretchAnchors100.load_point,
-            hip_joint: stretchAnchors100.hip_joint,
-            knee_joint: stretchAnchors100.knee_joint,
-          });
+          const combinedSheetB64 = await renderCombinedVerificationSheet(
+            stretchVisual.gridBase64,
+            peakVisual.gridBase64,
+            stretchAnchors100,
+            peakAnchors100,
+            exerciseFamily
+          );
 
           const verifyResp = await postWorkerJson<VerifyAnchorsApiResponse>(
             `${workerUrl}/v1/verify-anchors`,
             clientToken,
             {
-              annotatedGridBase64: annotatedGridB64,
+              combinedAnnotatedBase64: combinedSheetB64,
               exerciseFamily,
               facingDirection: techniqueResult.facing_direction,
-              failedChecks,
-              currentAnchors: {
-                load_point: stretchAnchors100.load_point,
-                hip_joint: stretchAnchors100.hip_joint,
-                knee_joint: stretchAnchors100.knee_joint,
-              },
+              stretchAnchors: stretchAnchors100,
+              peakAnchors: peakAnchors100,
             },
             options?.signal
           );
 
           vlmVerifyMs = verifyResp.latencyMs;
-          agentSelfCorrected = Boolean(verifyResp.data.needs_correction);
+          agentSelfCorrected = !verifyResp.data.all_accurate;
           agentCorrectionNote = verifyResp.data.correction_note || null;
-          if (verifyResp.data.corrected_anchors) {
-            stretchAnchors100 = {
-              ...stretchAnchors100,
-              load_point: {
-                x: clamp100(verifyResp.data.corrected_anchors.load_point.x),
-                y: clamp100(verifyResp.data.corrected_anchors.load_point.y),
-              },
-              hip_joint: verifyResp.data.corrected_anchors.hip_joint
-                ? {
-                    x: clamp100(verifyResp.data.corrected_anchors.hip_joint.x),
-                    y: clamp100(verifyResp.data.corrected_anchors.hip_joint.y),
-                  }
-                : stretchAnchors100.hip_joint,
-              knee_joint: verifyResp.data.corrected_anchors.knee_joint
-                ? {
-                    x: clamp100(verifyResp.data.corrected_anchors.knee_joint.x),
-                    y: clamp100(verifyResp.data.corrected_anchors.knee_joint.y),
-                  }
-                : stretchAnchors100.knee_joint,
-            };
+          if (verifyResp.data.stretch_corrections) {
+            stretchAnchors100 = applyAnchorCorrections(
+              stretchAnchors100,
+              verifyResp.data.stretch_corrections
+            );
           }
+          if (verifyResp.data.peak_corrections) {
+            peakAnchors100 = applyAnchorCorrections(
+              peakAnchors100,
+              verifyResp.data.peak_corrections
+            );
+          }
+        } catch (verifyErr) {
+          console.warn('[MIA Verify] Fallback a anclajes iniciales:', verifyErr);
         }
       } catch (err) {
         vlmError = err instanceof Error ? err.message : String(err);
@@ -932,7 +967,9 @@ export async function runHybridVideoAnalysis(
           stretchVisual.cropRect,
           frames[stretchIdx],
           exerciseFamily,
-          true
+          true,
+          stretchVisual.imgW,
+          stretchVisual.imgH
         )
       : null;
 
@@ -942,16 +979,27 @@ export async function runHybridVideoAnalysis(
           peakVisual.cropRect,
           frames[peakIdx],
           exerciseFamily,
-          false
+          false,
+          peakVisual.imgW,
+          peakVisual.imgH
         )
       : null;
 
     const stretchQual = stretchLeverAnchors
       ? computeQualitativeMomentArmLabel(stretchLeverAnchors, exerciseFamily)
       : null;
+    if (stretchLeverAnchors && stretchQual) {
+      stretchLeverAnchors.primary_foot = stretchQual.primaryFoot;
+      stretchLeverAnchors.secondary_foot = stretchQual.secondaryFoot;
+    }
+
     const peakQual = peakLeverAnchors
       ? computeQualitativeMomentArmLabel(peakLeverAnchors, exerciseFamily)
       : null;
+    if (peakLeverAnchors && peakQual) {
+      peakLeverAnchors.primary_foot = peakQual.primaryFoot;
+      peakLeverAnchors.secondary_foot = peakQual.secondaryFoot;
+    }
 
     const stretchJointOverlay = extractJointOverlayFromFrame(frames[stretchIdx]);
     const peakJointOverlay = extractJointOverlayFromFrame(frames[peakIdx]);
@@ -962,13 +1010,19 @@ export async function runHybridVideoAnalysis(
       frames[stretchIdx],
       stretchOverlay1000,
       techniqueResult?.angles.stretch,
-      isUpperBody
+      isUpperBody,
+      stretchVisual.imgW,
+      stretchVisual.imgH,
+      cameraView
     );
     const peakAnglesArcs = buildFrameAnglesAndArcs(
       frames[peakIdx],
       peakOverlay1000,
       techniqueResult?.angles.peak,
-      isUpperBody
+      isUpperBody,
+      peakVisual.imgW,
+      peakVisual.imgH,
+      cameraView
     );
 
     const momentArmApplicable =
@@ -999,6 +1053,9 @@ export async function runHybridVideoAnalysis(
         frame_idx: stretchIdx,
         timestamp_sec: Number(stretchTimeSec.toFixed(2)),
         snapshot_b64: stretchVisual.cleanHdBase64,
+        img_w: stretchVisual.imgW,
+        img_h: stretchVisual.imgH,
+        agent_verified: vlmVerifyMs > 0,
         joints: stretchJointOverlay,
         joint_overlay: stretchOverlay1000,
         angle_arcs: stretchAnglesArcs.arcs,
@@ -1015,6 +1072,9 @@ export async function runHybridVideoAnalysis(
         frame_idx: peakIdx,
         timestamp_sec: Number(peakTimeSec.toFixed(2)),
         snapshot_b64: peakVisual.cleanHdBase64,
+        img_w: peakVisual.imgW,
+        img_h: peakVisual.imgH,
+        agent_verified: vlmVerifyMs > 0,
         joints: peakJointOverlay,
         joint_overlay: peakOverlay1000,
         angle_arcs: peakAnglesArcs.arcs,
@@ -1104,6 +1164,8 @@ export async function runHybridVideoAnalysis(
         proximal_vitpose_error: 0,
         provider_used: providerUsed,
         model_used: modelUsed,
+        decoder_mode: poseOutput.decoderMode,
+        vlm_verify_s: Number((vlmVerifyMs / 1000).toFixed(2)),
         agent_self_corrected: agentSelfCorrected,
         agent_correction_note: agentCorrectionNote,
         fallback_errors: fallbackErrors,

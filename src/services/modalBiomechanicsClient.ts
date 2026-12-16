@@ -338,6 +338,9 @@ export interface AlignmentFrame {
   overlays?: AlignmentFrameOverlay[];
   clinical_note?: string;
   notes?: string[];
+  img_w?: number;
+  img_h?: number;
+  agent_verified?: boolean;
 }
 
 export interface PipelineTimings {
@@ -361,12 +364,19 @@ export interface LeverAnchorPoint {
 }
 
 export interface LeverAnchorsData {
+  force_mode?: 'gravity_vertical' | 'directed_axis' | 'axial_pad';
   load_point: LeverAnchorPoint;
+  force_origin?: LeverAnchorPoint | null;
   hip_joint?: LeverAnchorPoint | null;
   knee_joint?: LeverAnchorPoint | null;
   shoulder_joint?: LeverAnchorPoint | null;
   ankle_joint?: LeverAnchorPoint | null;
   elbow_joint?: LeverAnchorPoint | null;
+  wrist_joint?: LeverAnchorPoint | null;
+  primary_foot?: LeverAnchorPoint | null;
+  secondary_foot?: LeverAnchorPoint | null;
+  img_w?: number;
+  img_h?: number;
   tension_minimal?: boolean;
   force_line?: { ux: number; uy: number } | null;
 }
