@@ -1,10 +1,15 @@
 import { z } from 'zod';
-import { buildKeyframeSelectionPrompt, buildTechniqueAuditPrompt } from './prompts';
+import {
+  buildKeyframeSelectionPrompt,
+  buildTechniqueAuditPrompt,
+  buildVerifyAnchorsPrompt,
+} from './prompts';
 import { callVlmWithFallback, type RouterEnv } from './router';
 import {
   applyClinicalRulesPostProcess,
   KeyframeSelectionSchema,
   TechniqueAuditSchema,
+  VerifyAnchorsSchema,
 } from './schemas';
 
 export interface Env extends RouterEnv {
@@ -12,22 +17,62 @@ export interface Env extends RouterEnv {
   ALLOWED_ORIGINS?: string;
 }
 
-const SelectKeyframesRequestSchema = z.object({
-  exerciseName: z.string().min(1),
-  exerciseType: z.string().default('general'),
-  contactSheetBase64: z.string().min(32),
-  tileTimestampsSec: z.array(z.number()).length(12),
-});
+const SelectKeyframesRequestSchema = z
+  .object({
+    contactSheetBase64: z.string().min(32),
+    exerciseName: z.string().min(1),
+    exerciseFamily: z.string().optional(),
+    exerciseType: z.string().optional(),
+    tileTimestamps: z.array(z.number()).length(12).optional(),
+    tileTimestampsSec: z.array(z.number()).length(12).optional(),
+  })
+  .transform((v) => ({
+    contactSheetBase64: v.contactSheetBase64,
+    exerciseName: v.exerciseName,
+    exerciseFamily: v.exerciseFamily || v.exerciseType || 'general',
+    tileTimestamps: v.tileTimestamps || v.tileTimestampsSec || [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+  }));
 
-const AnalyzeTechniqueRequestSchema = z.object({
-  exerciseName: z.string().min(1),
-  exerciseType: z.string().default('general'),
-  cameraView: z.string().default('lateral'),
-  stretchTimeSec: z.number().min(0),
-  peakTimeSec: z.number().min(0),
-  stretchFrameBase64: z.string().min(32),
-  peakFrameBase64: z.string().min(32),
-  localSummary: z.string().optional(),
+const AnalyzeTechniqueRequestSchema = z
+  .object({
+    stretchGridBase64: z.string().min(32).optional(),
+    peakGridBase64: z.string().min(32).optional(),
+    stretchFrameBase64: z.string().min(32).optional(),
+    peakFrameBase64: z.string().min(32).optional(),
+    exerciseContext: z
+      .object({
+        exerciseName: z.string().min(1),
+        exerciseType: z.string().default('general'),
+        cameraView: z.string().default('lateral'),
+        stretchTimeSec: z.number().min(0).default(0),
+        peakTimeSec: z.number().min(0).default(1),
+      })
+      .optional(),
+    exerciseName: z.string().optional(),
+    exerciseType: z.string().optional(),
+    cameraView: z.string().optional(),
+    stretchTimeSec: z.number().optional(),
+    peakTimeSec: z.number().optional(),
+    kinematicsSummary: z.string().optional(),
+    localSummary: z.string().optional(),
+  })
+  .transform((v) => ({
+    stretchImg: v.stretchGridBase64 || v.stretchFrameBase64 || '',
+    peakImg: v.peakGridBase64 || v.peakFrameBase64 || '',
+    exerciseName: v.exerciseContext?.exerciseName || v.exerciseName || 'Ejercicio',
+    exerciseType: v.exerciseContext?.exerciseType || v.exerciseType || 'general',
+    cameraView: v.exerciseContext?.cameraView || v.cameraView || 'lateral',
+    stretchTimeSec: v.exerciseContext?.stretchTimeSec ?? v.stretchTimeSec ?? 0,
+    peakTimeSec: v.exerciseContext?.peakTimeSec ?? v.peakTimeSec ?? 1,
+    kinematicsSummary: v.kinematicsSummary || v.localSummary,
+  }));
+
+const VerifyAnchorsRequestSchema = z.object({
+  annotatedGridBase64: z.string().min(32),
+  exerciseFamily: z.string().default('romanian_deadlift'),
+  facingDirection: z.string().default('left'),
+  failedChecks: z.array(z.string()).default([]),
+  currentAnchors: z.record(z.unknown()).default({}),
 });
 
 function buildCorsHeaders(request: Request, env: Env): Record<string, string> {
@@ -90,8 +135,8 @@ export default {
         const reqData = SelectKeyframesRequestSchema.parse(body);
         const prompt = buildKeyframeSelectionPrompt(
           reqData.exerciseName,
-          reqData.exerciseType,
-          reqData.tileTimestampsSec
+          reqData.exerciseFamily,
+          reqData.tileTimestamps
         );
         const result = await callVlmWithFallback({
           env,
@@ -99,7 +144,11 @@ export default {
           imagesBase64: [reqData.contactSheetBase64],
           schema: KeyframeSelectionSchema,
         });
-        return jsonResponse(result, 200, corsHeaders);
+        return jsonResponse(
+          { ...result, fallbackErrors: result.fallbackChainErrors },
+          200,
+          corsHeaders
+        );
       }
 
       if (url.pathname === '/v1/analyze-technique') {
@@ -110,12 +159,12 @@ export default {
           cameraView: reqData.cameraView,
           stretchTimeSec: reqData.stretchTimeSec,
           peakTimeSec: reqData.peakTimeSec,
-          localSummary: reqData.localSummary,
+          kinematicsSummary: reqData.kinematicsSummary,
         });
         const result = await callVlmWithFallback({
           env,
           prompt,
-          imagesBase64: [reqData.stretchFrameBase64, reqData.peakFrameBase64],
+          imagesBase64: [reqData.stretchImg, reqData.peakImg],
           schema: TechniqueAuditSchema,
         });
 
@@ -128,8 +177,30 @@ export default {
         return jsonResponse(
           {
             ...result,
+            fallbackErrors: result.fallbackChainErrors,
             data: postProcessed,
           },
+          200,
+          corsHeaders
+        );
+      }
+
+      if (url.pathname === '/v1/verify-anchors') {
+        const reqData = VerifyAnchorsRequestSchema.parse(body);
+        const prompt = buildVerifyAnchorsPrompt({
+          exerciseFamily: reqData.exerciseFamily,
+          facingDirection: reqData.facingDirection,
+          failedChecks: reqData.failedChecks,
+          currentAnchorsJson: JSON.stringify(reqData.currentAnchors),
+        });
+        const result = await callVlmWithFallback({
+          env,
+          prompt,
+          imagesBase64: [reqData.annotatedGridBase64],
+          schema: VerifyAnchorsSchema,
+        });
+        return jsonResponse(
+          { ...result, fallbackErrors: result.fallbackChainErrors },
           200,
           corsHeaders
         );

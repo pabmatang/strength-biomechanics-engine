@@ -1,57 +1,59 @@
 import { z } from 'zod';
 
-export const AnchorPointSchema = z.object({
-  x: z.number().min(0).max(1000).transform((v) => Math.round(v)),
-  y: z.number().min(0).max(1000).transform((v) => Math.round(v)),
+export const AnchorPoint100Schema = z.object({
+  x: z.coerce.number().min(0).max(100).transform((v) => Math.round(v * 10) / 10),
+  y: z.coerce.number().min(0).max(100).transform((v) => Math.round(v * 10) / 10),
 });
 
-export const KeyframeSelectionSchema = z.object({
-  scene_valid: z.preprocess((v) => (typeof v === 'string' ? v.toLowerCase() !== 'false' : Boolean(v)), z.boolean()),
-  invalid_reason: z.string().nullable().optional().default(null),
-  stretch_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
-  peak_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
-  camera_view: z
-    .string()
-    .optional()
-    .default('lateral')
-    .transform((val): 'lateral' | 'oblique' | 'frontal' | 'rear_oblique' => {
-      const s = val.toLowerCase();
-      if (s.includes('rear') || s.includes('back') || s.includes('tras')) return 'rear_oblique';
-      if (s.includes('front')) return 'frontal';
-      if (s.includes('obliq') || s.includes('diag') || s.includes('3/4')) return 'oblique';
-      return 'lateral';
-    }),
-});
+export const KeyframeSelectionSchema = z
+  .object({
+    scene_valid: z.preprocess(
+      (v) => (typeof v === 'string' ? v.toLowerCase() !== 'false' : Boolean(v)),
+      z.boolean()
+    ),
+    invalid_reason: z.string().nullable().optional().default(null),
+    stretch_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
+    peak_tile_idx: z.coerce.number().transform((v) => Math.max(0, Math.min(11, Math.round(v)))),
+    camera_view: z
+      .string()
+      .optional()
+      .default('lateral')
+      .transform((val): 'lateral' | 'oblique' | 'frontal' | 'rear_oblique' => {
+        const s = val.toLowerCase();
+        if (s.includes('rear') || s.includes('back') || s.includes('tras')) return 'rear_oblique';
+        if (s.includes('front')) return 'frontal';
+        if (s.includes('obliq') || s.includes('diag') || s.includes('3/4')) return 'oblique';
+        return 'lateral';
+      }),
+    audit: z.string().optional().default(''),
+  })
+  .transform((data) => {
+    if (data.scene_valid && data.stretch_tile_idx === data.peak_tile_idx) {
+      const altPeak = data.stretch_tile_idx < 11 ? data.stretch_tile_idx + 1 : 10;
+      return { ...data, peak_tile_idx: altPeak };
+    }
+    return data;
+  });
 
 export type KeyframeSelection = z.infer<typeof KeyframeSelectionSchema>;
 
-export const FrameAlignmentEvalSchema = z.object({
-  status: z.enum(['optimal', 'caution', 'risk']).catch('optimal'),
+export const FrameAnchors100Schema = z.object({
+  load_point: AnchorPoint100Schema.catch({ x: 50, y: 50 }),
+  hip_joint: AnchorPoint100Schema.nullable().optional().default(null),
+  knee_joint: AnchorPoint100Schema.nullable().optional().default(null),
+  shoulder_joint: AnchorPoint100Schema.nullable().optional().default(null),
+  ankle_joint: AnchorPoint100Schema.nullable().optional().default(null),
+  elbow_joint: AnchorPoint100Schema.nullable().optional().default(null),
+  tension_minimal: z.boolean().optional().default(false),
+});
+
+export const FrameAnglesSchema = z.object({
   elbow_angle: z.number().nullable().optional().default(null),
   shoulder_abduction: z.number().nullable().optional().default(null),
   hip_angle: z.number().nullable().optional().default(null),
   knee_angle: z.number().nullable().optional().default(null),
   torso_inclination: z.number().nullable().optional().default(null),
   narrow_grip_detected: z.boolean().optional().default(false),
-  clinical_note: z.string().optional().default('Alineación articular dentro de rango.'),
-});
-
-export const MomentArmSplitItemSchema = z.object({
-  label: z.string(),
-  pct: z.coerce.number().min(0).max(100),
-});
-
-export const FrameLeverAnchorsSchema = z.object({
-  load_point: AnchorPointSchema.catch({ x: 500, y: 500 }),
-  primary_joint: AnchorPointSchema.nullable().optional().default(null),
-  secondary_joint: AnchorPointSchema.nullable().optional().default(null),
-  hip_joint: AnchorPointSchema.nullable().optional().default(null),
-  knee_joint: AnchorPointSchema.nullable().optional().default(null),
-  shoulder_joint: AnchorPointSchema.nullable().optional().default(null),
-  ankle_joint: AnchorPointSchema.nullable().optional().default(null),
-  elbow_joint: AnchorPointSchema.nullable().optional().default(null),
-  tension_minimal: z.boolean().optional().default(false),
-  moment_arm_split: z.array(MomentArmSplitItemSchema).optional().default([]),
 });
 
 export const SynergistItemSchema = z.object({
@@ -62,76 +64,137 @@ export const SynergistItemSchema = z.object({
 
 export const TechniqueCueSchema = z.object({
   badge: z.string(),
-  type: z.enum(['positive', 'warning', 'critical']).default('positive'),
-  frame_target: z.enum(['stretch', 'peak']).default('stretch'),
+  type: z.enum(['positive', 'warning', 'critical']).catch('positive'),
+  frame_target: z.enum(['stretch', 'peak']).catch('stretch'),
   message: z.string(),
   technical_fix: z.string(),
   affected_joint: z.string().optional().default('hip'),
 });
 
+/**
+ * Strict spatial-order TechniqueAuditSchema:
+ *  1. facing_direction
+ *  2. occluded_parts
+ *  3. visual_reasoning
+ *  4. stretch_anchors & peak_anchors [0..100]
+ *  5. angles, alignment_status, clinical_notes, primary_muscle, synergists, cues, moment_arm_applicable, moment_arm_assessment
+ */
 export const TechniqueAuditSchema = z.object({
-  detected_equipment: z.string().optional().default('libre'),
-  knee_angle_bottom: z.number().nullable().optional().default(null),
-  knee_angle_lockout: z.number().nullable().optional().default(null),
-  stretch_alignment: FrameAlignmentEvalSchema.catch({
-    status: 'optimal',
-    elbow_angle: null,
-    shoulder_abduction: null,
-    hip_angle: null,
-    knee_angle: null,
-    torso_inclination: null,
-    narrow_grip_detected: false,
-    clinical_note: 'Posición de máximo estiramiento registrada.',
-  }),
-  peak_alignment: FrameAlignmentEvalSchema.catch({
-    status: 'optimal',
-    elbow_angle: null,
-    shoulder_abduction: null,
-    hip_angle: null,
-    knee_angle: null,
-    torso_inclination: null,
-    narrow_grip_detected: false,
-    clinical_note: 'Posición de contracción / bloqueo registrada.',
-  }),
-  stretch_lever: FrameLeverAnchorsSchema.catch({
-    load_point: { x: 500, y: 500 },
-    primary_joint: null,
-    secondary_joint: null,
+  facing_direction: z
+    .string()
+    .optional()
+    .default('left')
+    .transform((v): 'left' | 'right' | 'front' | 'back' => {
+      const s = v.toLowerCase();
+      if (s.includes('right') || s.includes('der')) return 'right';
+      if (s.includes('front')) return 'front';
+      if (s.includes('back') || s.includes('tras')) return 'back';
+      return 'left';
+    }),
+  occluded_parts: z.array(z.string()).catch([]),
+  visual_reasoning: z.string().optional().default(''),
+  stretch_anchors: FrameAnchors100Schema.catch({
+    load_point: { x: 50, y: 50 },
     hip_joint: null,
     knee_joint: null,
     shoulder_joint: null,
     ankle_joint: null,
     elbow_joint: null,
     tension_minimal: false,
-    moment_arm_split: [],
   }),
-  peak_lever: FrameLeverAnchorsSchema.catch({
-    load_point: { x: 500, y: 500 },
-    primary_joint: null,
-    secondary_joint: null,
+  peak_anchors: FrameAnchors100Schema.catch({
+    load_point: { x: 50, y: 50 },
     hip_joint: null,
     knee_joint: null,
     shoulder_joint: null,
     ankle_joint: null,
     elbow_joint: null,
-    tension_minimal: false,
-    moment_arm_split: [],
+    tension_minimal: true,
   }),
+  angles: z
+    .object({
+      stretch: FrameAnglesSchema.catch({
+        elbow_angle: null,
+        shoulder_abduction: null,
+        hip_angle: null,
+        knee_angle: null,
+        torso_inclination: null,
+        narrow_grip_detected: false,
+      }),
+      peak: FrameAnglesSchema.catch({
+        elbow_angle: null,
+        shoulder_abduction: null,
+        hip_angle: null,
+        knee_angle: null,
+        torso_inclination: null,
+        narrow_grip_detected: false,
+      }),
+    })
+    .catch({
+      stretch: {
+        elbow_angle: null,
+        shoulder_abduction: null,
+        hip_angle: null,
+        knee_angle: null,
+        torso_inclination: null,
+        narrow_grip_detected: false,
+      },
+      peak: {
+        elbow_angle: null,
+        shoulder_abduction: null,
+        hip_angle: null,
+        knee_angle: null,
+        torso_inclination: null,
+        narrow_grip_detected: false,
+      },
+    }),
+  alignment_status: z
+    .object({
+      stretch: z.enum(['optimal', 'caution', 'risk']).catch('optimal'),
+      peak: z.enum(['optimal', 'caution', 'risk']).catch('optimal'),
+    })
+    .catch({ stretch: 'optimal', peak: 'optimal' }),
+  clinical_notes: z
+    .object({
+      stretch: z.string().optional().default('Posición de estiramiento registrada.'),
+      peak: z.string().optional().default('Posición de bloqueo registrada.'),
+    })
+    .catch({
+      stretch: 'Posición de estiramiento registrada.',
+      peak: 'Posición de bloqueo registrada.',
+    }),
   primary_muscle: z.string().optional().default('Músculo objetivo'),
-  limiting_factor_reason: z.string().optional().default('Limitado por tensión mecánica en el rango efectivo.'),
   synergists: z.array(SynergistItemSchema).catch([]),
+  cues: z.array(TechniqueCueSchema).catch([]),
+  moment_arm_applicable: z.boolean().optional().default(true),
+  moment_arm_assessment: z.string().optional().default(''),
+  limiting_factor_reason: z
+    .string()
+    .optional()
+    .default('Limitado por tensión mecánica en el rango efectivo.'),
   actionable_adjustments: z.array(z.string()).catch([]),
-  technique_cues: z.array(TechniqueCueSchema).catch([]),
 });
 
 export type TechniqueAudit = z.infer<typeof TechniqueAuditSchema>;
+
+export const VerifyAnchorsSchema = z.object({
+  needs_correction: z.boolean().catch(false),
+  correction_note: z.string().optional().default(''),
+  corrected_anchors: z.object({
+    load_point: AnchorPoint100Schema,
+    hip_joint: AnchorPoint100Schema.nullable().optional().default(null),
+    knee_joint: AnchorPoint100Schema.nullable().optional().default(null),
+  }),
+});
+
+export type VerifyAnchorsResult = z.infer<typeof VerifyAnchorsSchema>;
 
 function clampAngle(val: number | null | undefined, minA = 0, maxA = 180): number | null {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return null;
   return Math.max(minA, Math.min(maxA, Math.round(Number(val))));
 }
 
-function sanitizeAlignment(ev: z.infer<typeof FrameAlignmentEvalSchema>) {
+function sanitizeAngles(ev: z.infer<typeof FrameAnglesSchema>) {
   return {
     ...ev,
     elbow_angle: clampAngle(ev.elbow_angle),
@@ -142,7 +205,10 @@ function sanitizeAlignment(ev: z.infer<typeof FrameAlignmentEvalSchema>) {
   };
 }
 
-function dedupeSynergists(primaryMuscle: string, synergists: Array<z.infer<typeof SynergistItemSchema>>) {
+function dedupeSynergists(
+  primaryMuscle: string,
+  synergists: Array<z.infer<typeof SynergistItemSchema>>
+) {
   const primL = (primaryMuscle || '').trim().toLowerCase();
   const tokens = primL
     .replace(/[()]/g, ' ')
@@ -160,94 +226,55 @@ function dedupeSynergists(primaryMuscle: string, synergists: Array<z.infer<typeo
   return out;
 }
 
-export function normalizeLowerBodyLever(
-  lever: z.infer<typeof FrameLeverAnchorsSchema>,
-  isLowerOrHinge: boolean
-) {
-  let hipPt = lever.hip_joint || lever.primary_joint;
-  let kneePt = lever.knee_joint || lever.secondary_joint;
-  if (!isLowerOrHinge || !hipPt || !kneePt) return lever;
-
-  if (hipPt.y > kneePt.y) {
-    [hipPt, kneePt] = [kneePt, hipPt];
-  }
-
-  let splitOut = [...(lever.moment_arm_split || [])];
-  if (!lever.tension_minimal) {
-    const dHip = Math.abs(lever.load_point.x - hipPt.x);
-    const dKnee = Math.abs(lever.load_point.x - kneePt.x);
-    const tot = dHip + dKnee;
-    if (tot > 0) {
-      const hipPct = Math.round((1000 * dHip) / tot) / 10;
-      const kneePct = Math.round((100 - hipPct) * 10) / 10;
-      splitOut = [
-        { label: 'Isquios-Glúteo/Cadera', pct: hipPct },
-        { label: 'Rodilla/Flexión', pct: kneePct },
-      ];
-    }
-  }
-
-  return {
-    ...lever,
-    hip_joint: hipPt,
-    knee_joint: kneePt,
-    primary_joint: hipPt,
-    secondary_joint: kneePt,
-    moment_arm_split: splitOut,
-  };
-}
-
 export function applyClinicalRulesPostProcess(
   parsed: TechniqueAudit,
   exerciseType: string,
   exerciseName: string
-): TechniqueAudit & { moment_arm_applicable: boolean } {
-  let stretchSan = sanitizeAlignment(parsed.stretch_alignment);
-  let peakSan = sanitizeAlignment(parsed.peak_alignment);
+): TechniqueAudit {
+  const ex = `${exerciseType} ${exerciseName}`.toLowerCase();
+  const isHipThrust = /hip_thrust|hip thrust|glute_bridge|puente/.test(ex);
+  const isRdl = /romanian_deadlift|deadlift|peso muerto|rdl/.test(ex);
+  const isPullRow = /row|remo|t_bar|gironda|dorian|pulldown|jal[oó]n/.test(ex);
+
+  let stretchAng = sanitizeAngles(parsed.angles.stretch);
+  let peakAng = sanitizeAngles(parsed.angles.peak);
+  let stretchStatus = parsed.alignment_status.stretch;
+  let peakStatus = parsed.alignment_status.peak;
+  let stretchNote = parsed.clinical_notes.stretch;
+  let peakNote = parsed.clinical_notes.peak;
   let primMuscle = parsed.primary_muscle;
   let limReason = parsed.limiting_factor_reason;
-  let syns = [...(parsed.synergists || [])];
-
-  const exIdL = `${exerciseType} ${exerciseName}`.toLowerCase();
-  const isHipThrust = /hip_thrust|hip thrust|glute_bridge|puente/.test(exIdL);
-  const isRdl = /romanian_deadlift|deadlift|peso muerto|rdl/.test(exIdL);
-  const isLowerHinge = isHipThrust || isRdl || /squat|sentadilla|leg_press/.test(exIdL);
+  let syns = [...parsed.synergists];
+  let momentApplicable = !isHipThrust && parsed.moment_arm_applicable;
+  let peakAnchors = { ...parsed.peak_anchors };
 
   if (isHipThrust) {
+    momentApplicable = false;
     primMuscle = 'Glúteo Mayor';
+    peakAnchors = { ...peakAnchors, tension_minimal: false };
     limReason =
       'Pico de tensión en extensión completa de cadera (bloqueo superior), donde el fémur queda horizontal y la resistencia alcanza su máximo brazo de palanca.';
-    const knLock = clampAngle(parsed.knee_angle_lockout ?? peakSan.knee_angle, 40, 180);
+
+    const knLock = clampAngle(peakAng.knee_angle, 40, 175);
     if (knLock !== null) {
+      peakAng = { ...peakAng, knee_angle: knLock };
       if (knLock >= 85 && knLock <= 95) {
-        peakSan = {
-          ...peakSan,
-          knee_angle: knLock,
-          status: 'optimal',
-          clinical_note: `Tibia vertical en bloqueo (~${knLock}°): máximo aislamiento y pico de tensión en Glúteo Mayor.`,
-        };
+        peakStatus = 'optimal';
+        peakNote = `Tibia vertical en bloqueo (~${knLock}°): máximo aislamiento y pico de tensión en Glúteo Mayor.`;
         syns = [
           { muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.3 },
           { muscle_name: 'Cuádriceps', effective_set_credit: 0.3 },
         ];
       } else if (knLock < 85) {
-        peakSan = {
-          ...peakSan,
-          knee_angle: knLock,
-          status: 'caution',
-          clinical_note: `Rodillas cerradas (${knLock}° < 90°): los pies muy atrás desplazan mayor demanda al Cuádriceps. Adelanta los pies ~5–8 cm para buscar tibia vertical.`,
-        };
+        peakStatus = 'caution';
+        peakNote = `Rodillas cerradas (${knLock}° < 90°): los pies muy atrás desplazan mayor demanda al Cuádriceps. Adelanta los pies ~5–8 cm para buscar tibia vertical.`;
         syns = [
           { muscle_name: 'Cuádriceps', effective_set_credit: 0.5 },
           { muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.2 },
         ];
       } else {
-        peakSan = {
-          ...peakSan,
-          knee_angle: knLock,
-          status: 'caution',
-          clinical_note: `Rodillas abiertas (${knLock}° > 90°): los pies adelantados incrementan la participación de Isquiosurales (Femoral). Acerca los talones ~5–8 cm hacia ti para focalizar el Glúteo.`,
-        };
+        peakStatus = 'caution';
+        peakNote = `Rodillas abiertas (${knLock}° > 90°): los pies adelantados incrementan la participación de Isquiosurales (Femoral). Acerca los talones ~5–8 cm hacia ti para focalizar el Glúteo.`;
         syns = [
           { muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.5 },
           { muscle_name: 'Cuádriceps', effective_set_credit: 0.2 },
@@ -255,38 +282,28 @@ export function applyClinicalRulesPostProcess(
       }
     }
   } else if (isRdl) {
-    const knBot = clampAngle(parsed.knee_angle_bottom ?? stretchSan.knee_angle, 105, 180);
-    if (knBot !== null) {
-      stretchSan = { ...stretchSan, knee_angle: knBot };
-      if (knBot <= 152) {
-        primMuscle = 'Glúteo Mayor';
-        if (!syns.some((s) => /isquio|femoral/i.test(s.muscle_name))) {
-          syns.unshift({ muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.55 });
-        }
-        if (!/gl[uú]teo/i.test(limReason)) {
-          limReason = `Flexión notable de rodilla (${knBot}°): acorta distalmente los isquiosurales y desplaza la mayor demanda mecánica al Glúteo Mayor.`;
-        }
-      } else {
-        primMuscle = 'Isquiosurales (Femoral)';
-        if (!syns.some((s) => /gl[uú]teo/i.test(s.muscle_name))) {
-          syns.unshift({ muscle_name: 'Glúteo Mayor', effective_set_credit: 0.55 });
-        }
-        if (!/isquio|femoral/i.test(limReason)) {
-          limReason = `Piernas semirrígidas (rodilla ${knBot}°): máxima elongación y demanda mecánica sobre Isquiosurales.`;
-        }
+    peakAnchors = { ...peakAnchors, tension_minimal: true };
+    const knBot = clampAngle(stretchAng.knee_angle, 105, 180) ?? 160;
+    stretchAng = { ...stretchAng, knee_angle: knBot };
+    if (knBot <= 152) {
+      primMuscle = 'Glúteo Mayor';
+      if (!syns.some((s) => /isquio|femoral/i.test(s.muscle_name))) {
+        syns.unshift({ muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.55 });
+      }
+      if (!/gl[uú]teo/i.test(limReason)) {
+        limReason = `Flexión notable de rodilla (${knBot}°): acorta distalmente los isquiosurales y desplaza la mayor demanda mecánica al Glúteo Mayor.`;
+      }
+    } else {
+      primMuscle = 'Isquiosurales (Femoral)';
+      if (!syns.some((s) => /gl[uú]teo/i.test(s.muscle_name))) {
+        syns.unshift({ muscle_name: 'Glúteo Mayor', effective_set_credit: 0.55 });
+      }
+      if (!/isquio|femoral/i.test(limReason)) {
+        limReason = `Piernas semirrígidas (rodilla ${knBot}°): máxima elongación y demanda mecánica sobre Isquiosurales.`;
       }
     }
-  }
-
-  const stretchLeverNorm = normalizeLowerBodyLever(parsed.stretch_lever, isLowerHinge);
-  let peakLeverNorm = normalizeLowerBodyLever(parsed.peak_lever, isLowerHinge);
-  if (isHipThrust && peakLeverNorm.tension_minimal) {
-    peakLeverNorm = { ...peakLeverNorm, tension_minimal: false };
-  }
-
-  const isPullRow = /row|remo|t_bar|gironda|dorian|pulldown|jal[oó]n/.test(`${exerciseType} ${exerciseName}`.toLowerCase());
-  if (isPullRow && !isRdl && !isHipThrust) {
-    const abd = peakSan.shoulder_abduction ?? stretchSan.shoulder_abduction;
+  } else if (isPullRow) {
+    const abd = peakAng.shoulder_abduction ?? stretchAng.shoulder_abduction;
     if (abd !== null && abd <= 35) {
       primMuscle = 'Dorsal Ancho';
     } else if (abd !== null && abd >= 42) {
@@ -296,15 +313,13 @@ export function applyClinicalRulesPostProcess(
 
   return {
     ...parsed,
-    stretch_alignment: stretchSan,
-    peak_alignment: peakSan,
-    stretch_lever: stretchLeverNorm,
-    peak_lever: peakLeverNorm,
+    moment_arm_applicable: momentApplicable,
+    angles: { stretch: stretchAng, peak: peakAng },
+    alignment_status: { stretch: stretchStatus, peak: peakStatus },
+    clinical_notes: { stretch: stretchNote, peak: peakNote },
     primary_muscle: primMuscle,
     limiting_factor_reason: limReason,
     synergists: dedupeSynergists(primMuscle, syns),
-    actionable_adjustments: parsed.actionable_adjustments.slice(0, 3),
-    technique_cues: parsed.technique_cues.slice(0, 3),
-    moment_arm_applicable: !isHipThrust,
+    peak_anchors: peakAnchors,
   };
 }

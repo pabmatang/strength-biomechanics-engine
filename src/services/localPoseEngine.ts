@@ -161,6 +161,7 @@ export async function runLocalPoseExtraction(options: LocalPoseRunOptions): Prom
     left: PoseLandmarkFrame['joints'];
     right: PoseLandmarkFrame['joints'];
     allJoints: Record<string, JointPoint2D>;
+    bbox?: { minX: number; minY: number; maxX: number; maxY: number };
     torsoCx: number;
     personPresent: boolean;
   }> = [];
@@ -254,6 +255,18 @@ export async function runLocalPoseExtraction(options: LocalPoseRunOptions): Prom
           left_ankle: lAk,
           right_ankle: rAk,
         },
+        bbox: (() => {
+          const pts = [lSh, rSh, lEl, rEl, lWr, rWr, lHp, rHp, lKn, rKn, lAk, rAk, lEar, rEar].filter(
+            (p) => p.score >= 0.30
+          );
+          if (pts.length === 0) return undefined;
+          return {
+            minX: Math.max(0, Math.min(...pts.map((p) => p.x))),
+            minY: Math.max(0, Math.min(...pts.map((p) => p.y))),
+            maxX: Math.min(1, Math.max(...pts.map((p) => p.x))),
+            maxY: Math.min(1, Math.max(...pts.map((p) => p.y))),
+          };
+        })(),
         torsoCx,
         personPresent: valid,
       });
@@ -277,6 +290,7 @@ export async function runLocalPoseExtraction(options: LocalPoseRunOptions): Prom
     lockedSide,
     joints: lockedSide === 'left' ? s.left : s.right,
     allJoints: s.allJoints,
+    bbox: s.bbox,
   }));
 
   return {

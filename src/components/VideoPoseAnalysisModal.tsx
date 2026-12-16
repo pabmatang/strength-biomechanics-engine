@@ -1001,9 +1001,25 @@ const SingleSnapshotCanvas: React.FC<{
         <div className="flex items-center gap-2.5 flex-wrap justify-end">
           {backendLeverPct?.tension_minimal ? (
             <span className="font-mono font-black text-emerald-300">
-              {backendLeverPct.label || 'Tensión mínima (carga alineada sobre el eje)'}
+              {backendLeverPct.label || 'Carga alineada sobre el eje · Tensión mecánica mínima'}
             </span>
-          ) : (() => {
+          ) : backendLeverPct?.label ? (() => {
+            const parts = backendLeverPct.label.split('·').map((s) => s.trim());
+            return (
+              <>
+                <span className="inline-flex items-center gap-1 font-mono font-black text-[#F59E0B]">
+                  <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                  <span>{parts[0]}</span>
+                </span>
+                {parts[1] && (
+                  <span className="inline-flex items-center gap-1 font-mono font-black text-[#38BDF8]">
+                    <span className="w-2 h-2 rounded-full bg-[#38BDF8]" />
+                    <span>{parts[1]}</span>
+                  </span>
+                )}
+              </>
+            );
+          })() : (() => {
             const { joint1, joint2 } = getLeverJointLabels(exerciseType, isUpperBody);
             const p1 = backendLeverPct?.primary_pct != null ? Math.round(backendLeverPct.primary_pct) : null;
             const p2 = backendLeverPct?.secondary_pct != null ? Math.round(backendLeverPct.secondary_pct) : null;

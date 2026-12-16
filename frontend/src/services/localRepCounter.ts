@@ -25,6 +25,7 @@ export interface PoseLandmarkFrame {
     ear?: JointPoint2D;
   };
   allJoints?: Record<string, JointPoint2D>;
+  bbox?: { minX: number; minY: number; maxX: number; maxY: number };
 }
 
 export type ExerciseFamily =

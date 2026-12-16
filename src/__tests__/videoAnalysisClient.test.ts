@@ -1,37 +1,63 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PoseLandmarkFrame } from '../services/localRepCounter';
 
-const { mockRunLocalPoseExtraction, mockExtractContactSheet, mockExtractHdFrame } = vi.hoisted(() => ({
+const {
+  mockRunLocalPoseExtraction,
+  mockBuildContactSheet,
+  mockExtractTightGrid,
+  mockRenderVerification,
+} = vi.hoisted(() => ({
   mockRunLocalPoseExtraction: vi.fn(),
-  mockExtractContactSheet: vi.fn(),
-  mockExtractHdFrame: vi.fn(),
+  mockBuildContactSheet: vi.fn(),
+  mockExtractTightGrid: vi.fn(),
+  mockRenderVerification: vi.fn(),
 }));
 
 vi.mock('../services/localPoseEngine', () => ({
   runLocalPoseExtraction: mockRunLocalPoseExtraction,
 }));
 
-vi.mock('../services/localFrameExtractor', async () => {
-  const actual = await vi.importActual<typeof import('../services/localFrameExtractor')>(
-    '../services/localFrameExtractor'
+vi.mock('../services/visualAgentCanvas', async () => {
+  const actual = await vi.importActual<typeof import('../services/visualAgentCanvas')>(
+    '../services/visualAgentCanvas'
   );
   return {
     ...actual,
-    extractContactSheet4x3: mockExtractContactSheet,
-    extractCleanHdFrame: mockExtractHdFrame,
+    buildContactSheet: mockBuildContactSheet,
+    extractTightCroppedGridFrame: mockExtractTightGrid,
+    renderVerificationImage: mockRenderVerification,
   };
 });
 
-import {
-  applyLeverGeometricGuards,
-  runHybridVideoAnalysis,
-} from '../services/videoAnalysisClient';
+import { runHybridVideoAnalysis } from '../services/videoAnalysisClient';
+
+function buildRdlFrames(count = 60): PoseLandmarkFrame[] {
+  const frames: PoseLandmarkFrame[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = i / 15;
+    const wave = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 30));
+    const shY = 0.25 + wave * 0.22;
+    frames.push({
+      timeSec: t,
+      personPresent: true,
+      lockedSide: 'right',
+      joints: {
+        shoulder: { x: 0.42, y: shY, score: 0.95 },
+        elbow: { x: 0.43, y: shY + 0.14, score: 0.9 },
+        wrist: { x: 0.42, y: shY + 0.28, score: 0.9 },
+        hip: { x: 0.66, y: 0.48, score: 0.9 },
+        knee: { x: 0.50, y: 0.70, score: 0.9 },
+        ankle: { x: 0.52, y: 0.90, score: 0.92 },
+      },
+    });
+  }
+  return frames;
+}
 
 function buildHipThrustFrames(count = 60): PoseLandmarkFrame[] {
   const frames: PoseLandmarkFrame[] = [];
   for (let i = 0; i < count; i++) {
     const t = i / 15;
-    // 2 cycles: hipY goes 0.65 (bottom) -> 0.40 (lockout) -> 0.65
     const wave = 0.5 * (1 - Math.cos((2 * Math.PI * i) / 30));
     const hipY = 0.65 - wave * 0.25;
     frames.push({
@@ -56,134 +82,228 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('videoAnalysisClient', () => {
-  it('applies RDL geometric guards (hip_y < knee_y, wrist.x priority, d_hip > d_knee)', () => {
-    const mpFrame: PoseLandmarkFrame = {
-      timeSec: 1.0,
-      personPresent: true,
-      lockedSide: 'right',
-      joints: {
-        shoulder: { x: 0.46, y: 0.40, score: 0.9 },
-        elbow: { x: 0.46, y: 0.52, score: 0.9 },
-        wrist: { x: 0.45, y: 0.64, score: 0.92 },
-        hip: { x: 0.63, y: 0.49, score: 0.85 },
-        knee: { x: 0.51, y: 0.71, score: 0.9 },
-        ankle: { x: 0.52, y: 0.89, score: 0.9 },
-      },
-    };
-
-    // Inverted hip_y > knee_y and bad load_point.x (shifted to head/edge 250 instead of wrist 450)
-    const guarded = applyLeverGeometricGuards(
-      {
-        load_point: { x: 250, y: 640 },
-        hip_joint: { x: 470, y: 760 },
-        knee_joint: { x: 510, y: 690 },
-        moment_arm_split: [
-          { label: 'Cadera', pct: 40 },
-          { label: 'Rodilla', pct: 60 },
-        ],
-      },
-      mpFrame,
-      'hip_hinge',
-      true
-    );
-
-    expect(guarded.anchors.load_point.x).toBe(450);
-    expect(guarded.anchors.hip_joint!.y).toBeLessThan(guarded.anchors.knee_joint!.y);
-    expect(
-      Math.abs(guarded.anchors.hip_joint!.x - guarded.anchors.load_point.x)
-    ).toBeGreaterThan(
-      Math.abs(guarded.anchors.knee_joint!.x - guarded.anchors.load_point.x)
-    );
-  });
-
-  it('overrides inverted Hip Thrust VLM keyframes using hip_y[stretch] > hip_y[peak] + 0.06', async () => {
+describe('videoAnalysisClient (Draw -> Look -> Fix Visual Agent)', () => {
+  it('clean case: skips /v1/verify-anchors (only 2 Worker calls) and returns qualitative levels', async () => {
     vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
     vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
-    vi.stubEnv('VITE_VLM_CLIENT_TOKEN', 'secret-token');
 
-    const frames = buildHipThrustFrames(60);
+    const frames = buildRdlFrames(60);
     mockRunLocalPoseExtraction.mockResolvedValue({
       frames,
       lockedSide: 'right',
       delegateUsed: 'GPU',
-      poseLatencyMs: 320,
+      poseLatencyMs: 300,
     });
-    mockExtractContactSheet.mockResolvedValue({
+    mockBuildContactSheet.mockResolvedValue({
       contactSheetBase64: 'ZmFrZV9zaGVldA==',
       tileFrameIndices: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55],
       tileTimestampsSec: [0, 0.33, 0.67, 1, 1.33, 1.67, 2, 2.33, 2.67, 3, 3.33, 3.67],
     });
-    mockExtractHdFrame.mockResolvedValue('ZmFrZV9oZA==');
+    mockExtractTightGrid.mockResolvedValue({
+      cleanHdBase64: 'ZmFrZV9oZA==',
+      gridBase64: 'ZmFrZV9ncmlk',
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+      mpWristCrop100: { x: 42, y: 66 },
+    });
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith('/v1/select-keyframes')) {
-        // Deliberately return inverted tiles: tile 3 (idx 15 = lockout top, hipY=0.40) as stretch,
-        // tile 0 (idx 0 = bottom, hipY=0.65) as peak!
         return new Response(
           JSON.stringify({
             data: {
               scene_valid: true,
               invalid_reason: null,
               stretch_tile_idx: 3,
-              peak_tile_idx: 0,
+              peak_tile_idx: 6,
               camera_view: 'lateral',
             },
             providerUsed: 'google_ai_studio',
             modelUsed: 'gemini-3.5-flash-lite',
-            latencyMs: 420,
+            latencyMs: 350,
           }),
           { status: 200 }
         );
       }
-      return new Response(
-        JSON.stringify({
-          data: {
-            detected_equipment: 'barra',
-            knee_angle_bottom: 90,
-            knee_angle_lockout: 90,
-            moment_arm_applicable: false,
-            stretch_alignment: { status: 'optimal', clinical_note: 'Fondo correcto.' },
-            peak_alignment: { status: 'optimal', clinical_note: 'Bloqueo 90°.' },
-            stretch_lever: { load_point: { x: 500, y: 600 }, tension_minimal: false },
-            peak_lever: { load_point: { x: 500, y: 400 }, tension_minimal: false },
-            primary_muscle: 'Glúteo Mayor',
-            limiting_factor_reason: 'Pico de tensión en bloqueo.',
-            synergists: [{ muscle_name: 'Isquiosurales', effective_set_credit: 0.3 }],
-            actionable_adjustments: [],
-            technique_cues: [],
-          },
-          providerUsed: 'google_ai_studio',
-          modelUsed: 'gemini-3.5-flash-lite',
-          latencyMs: 510,
-        }),
-        { status: 200 }
-      );
+      if (url.endsWith('/v1/analyze-technique')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              facing_direction: 'left',
+              occluded_parts: [],
+              visual_reasoning: 'Mira a la izquierda; barra en X=42; cadera en X=72; rodilla en X=50.',
+              stretch_anchors: {
+                load_point: { x: 42, y: 66 },
+                hip_joint: { x: 72, y: 46 },
+                knee_joint: { x: 50, y: 70 },
+                tension_minimal: false,
+              },
+              peak_anchors: {
+                load_point: { x: 49, y: 54 },
+                hip_joint: { x: 51, y: 48 },
+                knee_joint: { x: 50, y: 70 },
+                tension_minimal: true,
+              },
+              angles: {
+                stretch: { hip_angle: 68, knee_angle: 162, torso_inclination: 78 },
+                peak: { hip_angle: 176, knee_angle: 174, torso_inclination: 4 },
+              },
+              alignment_status: { stretch: 'optimal', peak: 'optimal' },
+              clinical_notes: { stretch: 'Bisagra limpia.', peak: 'Bloqueo completo.' },
+              primary_muscle: 'Isquiosurales (Femoral)',
+              synergists: [{ muscle_name: 'Glúteo Mayor', effective_set_credit: 0.45 }],
+              cues: [],
+              moment_arm_applicable: true,
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 600,
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected call to ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
 
     const res = await runHybridVideoAnalysis(
       new Blob(['fake'], { type: 'video/mp4' }),
       {
-        exerciseType: 'hip_thrust',
-        exerciseName: 'Hip Thrust',
-        targetMuscle: 'Glúteo Mayor',
+        exerciseType: 'romanian_deadlift',
+        exerciseName: 'Peso Muerto Rumano',
+        targetMuscle: 'Isquiosurales (Femoral)',
         loadType: 'free_weight',
       },
-      'test-ht-1',
-      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-ht' }
+      'test-clean-rdl',
+      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-rdl' }
     );
 
-    expect(res.total_reps).toBe(2);
-    expect(res.moment_arm_applicable).toBe(false);
-    // Inverted VLM stretchIdx (15, hipY=0.40) must be overridden so stretch hipY > peak hipY
-    const stretchIdx = res.radiography!.stretch_frame_idx;
-    const peakIdx = res.radiography!.peak_frame_idx;
-    expect(frames[stretchIdx].joints.hip.y).toBeGreaterThan(frames[peakIdx].joints.hip.y);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(res.debug_pose_audit?.agent_self_corrected).toBe(false);
+    expect(res.radiography?.stretch_lever_pct?.label).toContain('Demanda de Cadera: Muy Alta');
   });
 
-  it('falls back gracefully to local VBT/RIR when Worker fails on network error', async () => {
+  it('self-verification case: bad hip_joint (d_hip < d_knee) triggers exactly 1 /v1/verify-anchors call', async () => {
+    vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
+    vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
+
+    const frames = buildRdlFrames(60);
+    mockRunLocalPoseExtraction.mockResolvedValue({
+      frames,
+      lockedSide: 'right',
+      delegateUsed: 'GPU',
+      poseLatencyMs: 280,
+    });
+    mockBuildContactSheet.mockResolvedValue({
+      contactSheetBase64: 'ZmFrZV9zaGVldA==',
+      tileFrameIndices: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55],
+      tileTimestampsSec: [0, 0.33, 0.67, 1, 1.33, 1.67, 2, 2.33, 2.67, 3, 3.33, 3.67],
+    });
+    mockExtractTightGrid.mockResolvedValue({
+      cleanHdBase64: 'ZmFrZV9oZA==',
+      gridBase64: 'ZmFrZV9ncmlk',
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+      mpWristCrop100: { x: 42, y: 66 },
+    });
+    mockRenderVerification.mockResolvedValue('ZmFrZV9hbm5vdGF0ZWQ=');
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/v1/select-keyframes')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              scene_valid: true,
+              stretch_tile_idx: 3,
+              peak_tile_idx: 6,
+              camera_view: 'lateral',
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 300,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/v1/analyze-technique')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              facing_direction: 'left',
+              occluded_parts: [],
+              visual_reasoning: 'Error inicial: hip sobre el codo.',
+              stretch_anchors: {
+                load_point: { x: 42, y: 66 },
+                hip_joint: { x: 44, y: 46 }, // d_hip=2 < d_knee=8!
+                knee_joint: { x: 50, y: 70 },
+                tension_minimal: false,
+              },
+              peak_anchors: {
+                load_point: { x: 49, y: 54 },
+                hip_joint: { x: 51, y: 48 },
+                knee_joint: { x: 50, y: 70 },
+                tension_minimal: true,
+              },
+              angles: {
+                stretch: { hip_angle: 68, knee_angle: 162 },
+                peak: { hip_angle: 176, knee_angle: 174 },
+              },
+              alignment_status: { stretch: 'optimal', peak: 'optimal' },
+              clinical_notes: { stretch: 'OK', peak: 'OK' },
+              primary_muscle: 'Isquiosurales (Femoral)',
+              synergists: [],
+              cues: [],
+              moment_arm_applicable: true,
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 500,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/v1/verify-anchors')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              needs_correction: true,
+              correction_note: 'Cadera movida al trocánter posterior X=70.',
+              corrected_anchors: {
+                load_point: { x: 42, y: 66 },
+                hip_joint: { x: 70, y: 46 },
+                knee_joint: { x: 50, y: 70 },
+              },
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 400,
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected call to ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await runHybridVideoAnalysis(
+      new Blob(['fake'], { type: 'video/mp4' }),
+      {
+        exerciseType: 'romanian_deadlift',
+        exerciseName: 'Peso Muerto Rumano',
+        targetMuscle: 'Isquiosurales (Femoral)',
+        loadType: 'free_weight',
+      },
+      'test-verify-rdl',
+      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-rdl-v' }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(mockRenderVerification).toHaveBeenCalledTimes(1);
+    expect(res.debug_pose_audit?.agent_self_corrected).toBe(true);
+    expect(res.radiography?.stretch_lever_anchors?.hip_joint?.x).toBe(700);
+  });
+
+  it('Hip Thrust sets moment_arm_applicable=false', async () => {
     vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
     vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
 
@@ -191,16 +311,65 @@ describe('videoAnalysisClient', () => {
     mockRunLocalPoseExtraction.mockResolvedValue({
       frames,
       lockedSide: 'right',
-      delegateUsed: 'CPU',
-      poseLatencyMs: 280,
+      delegateUsed: 'GPU',
+      poseLatencyMs: 250,
     });
-    mockExtractContactSheet.mockResolvedValue({
+    mockBuildContactSheet.mockResolvedValue({
       contactSheetBase64: 'ZmFrZV9zaGVldA==',
       tileFrameIndices: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55],
       tileTimestampsSec: [0, 0.33, 0.67, 1, 1.33, 1.67, 2, 2.33, 2.67, 3, 3.33, 3.67],
     });
-    mockExtractHdFrame.mockResolvedValue('ZmFrZV9oZA==');
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network offline')));
+    mockExtractTightGrid.mockResolvedValue({
+      cleanHdBase64: 'ZmFrZV9oZA==',
+      gridBase64: 'ZmFrZV9ncmlk',
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+      mpWristCrop100: null,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/select-keyframes')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                scene_valid: true,
+                stretch_tile_idx: 0,
+                peak_tile_idx: 3,
+                camera_view: 'lateral',
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 300,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              facing_direction: 'right',
+              occluded_parts: [],
+              visual_reasoning: 'Hip thrust lateral.',
+              stretch_anchors: { load_point: { x: 50, y: 65 } },
+              peak_anchors: { load_point: { x: 50, y: 40 }, tension_minimal: false },
+              angles: { stretch: { knee_angle: 90 }, peak: { knee_angle: 90 } },
+              alignment_status: { stretch: 'optimal', peak: 'optimal' },
+              clinical_notes: { stretch: 'Fondo OK', peak: 'Bloqueo 90°' },
+              primary_muscle: 'Glúteo Mayor',
+              synergists: [],
+              cues: [],
+              moment_arm_applicable: false,
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 400,
+          }),
+          { status: 200 }
+        );
+      })
+    );
 
     const res = await runHybridVideoAnalysis(
       new Blob(['fake'], { type: 'video/mp4' }),
@@ -210,14 +379,11 @@ describe('videoAnalysisClient', () => {
         targetMuscle: 'Glúteo Mayor',
         loadType: 'free_weight',
       },
-      'test-offline',
-      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-offline' }
+      'test-ht-2',
+      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-ht-2' }
     );
 
+    expect(res.moment_arm_applicable).toBe(false);
     expect(res.total_reps).toBe(2);
-    expect(res.vlm_used).toBe(false);
-    expect(res.vlm_mode).toBe('fallback');
-    expect(res.vlm_error).toContain('Network offline');
-    expect(res.intensity_audit?.reps_completed).toBe(2);
   });
 });

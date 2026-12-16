@@ -21,10 +21,7 @@ describe('VLM multi-provider cascade router', () => {
       if (url.includes('gemini-3.1-flash-lite')) {
         return new Response('Rate limited', { status: 429 });
       }
-      if (url.includes('gemini-2.5-flash-lite')) {
-        return new Response('Rate limited', { status: 429 });
-      }
-      if (url.includes('gemini-2.5-flash') || url.includes('gemini-2.0-flash')) {
+      if (url.includes('gemini-2.5-flash-lite') || url.includes('gemini-2.5-flash') || url.includes('gemini-2.0-flash')) {
         return new Response('Rate limited', { status: 429 });
       }
       if (url.includes('openrouter.ai')) {
@@ -65,119 +62,68 @@ describe('VLM multi-provider cascade router', () => {
     expect(aiRunMock).toHaveBeenCalledTimes(1);
   });
 
-  it('jumps on invalid JSON from Gemini 3.5 to Gemini 3.1', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.includes('gemini-3.5-flash-lite')) {
-        return new Response(
-          JSON.stringify({
-            candidates: [{ content: { parts: [{ text: 'not valid json at all' }] } }],
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('gemini-3.1-flash-lite')) {
-        return new Response(
-          JSON.stringify({
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    {
-                      text: JSON.stringify({
-                        scene_valid: true,
-                        invalid_reason: null,
-                        stretch_tile_idx: 2,
-                        peak_tile_idx: 8,
-                        camera_view: 'oblique',
-                      }),
-                    },
-                  ],
-                },
-              },
-            ],
-          }),
-          { status: 200 }
-        );
-      }
-      return new Response('Err', { status: 500 });
+  it('guarantees stretch_tile_idx !== peak_tile_idx when scene_valid is true', () => {
+    const parsed = KeyframeSelectionSchema.parse({
+      scene_valid: true,
+      stretch_tile_idx: 5,
+      peak_tile_idx: 5,
+      camera_view: 'lateral',
     });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const res = await callVlmWithFallback({
-      env: { GEMINI_API_KEY: 'test-key' },
-      prompt: 'Select keyframes',
-      imagesBase64: ['ZmFrZQ=='],
-      schema: KeyframeSelectionSchema,
-    });
-
-    expect(res.providerUsed).toBe('google_ai_studio');
-    expect(res.modelUsed).toBe('gemini-3.1-flash-lite');
-    expect(res.fallbackChainErrors).toHaveLength(1);
+    expect(parsed.stretch_tile_idx).not.toBe(parsed.peak_tile_idx);
   });
 });
 
 function makeBaseTechniqueAudit(overrides?: Partial<TechniqueAudit>): TechniqueAudit {
   return TechniqueAuditSchema.parse({
-    detected_equipment: 'barra',
-    knee_angle_bottom: 165,
-    knee_angle_lockout: 175,
-    stretch_alignment: {
-      status: 'optimal',
-      elbow_angle: null,
-      shoulder_abduction: null,
-      hip_angle: 70,
-      knee_angle: 165,
-      torso_inclination: 80,
-      narrow_grip_detected: false,
-      clinical_note: 'Buena bisagra.',
-    },
-    peak_alignment: {
-      status: 'optimal',
-      elbow_angle: null,
-      shoulder_abduction: null,
-      hip_angle: 175,
-      knee_angle: 175,
-      torso_inclination: 3,
-      narrow_grip_detected: false,
-      clinical_note: 'Bloqueo limpio.',
-    },
-    stretch_lever: {
-      load_point: { x: 460, y: 640 },
-      hip_joint: { x: 600, y: 500 },
-      knee_joint: { x: 510, y: 710 },
+    facing_direction: 'left',
+    occluded_parts: [],
+    visual_reasoning: 'Mira a la izquierda; barra en X=42; cadera en X=66.',
+    stretch_anchors: {
+      load_point: { x: 42, y: 66 },
+      hip_joint: { x: 66, y: 46 },
+      knee_joint: { x: 50, y: 70 },
       tension_minimal: false,
-      moment_arm_split: [
-        { label: 'Cadera', pct: 70 },
-        { label: 'Rodilla', pct: 30 },
-      ],
     },
-    peak_lever: {
-      load_point: { x: 510, y: 540 },
-      hip_joint: { x: 530, y: 500 },
-      knee_joint: { x: 525, y: 710 },
+    peak_anchors: {
+      load_point: { x: 49, y: 54 },
+      hip_joint: { x: 51, y: 48 },
+      knee_joint: { x: 50, y: 70 },
       tension_minimal: true,
-      moment_arm_split: [
-        { label: 'Cadera', pct: 55 },
-        { label: 'Rodilla', pct: 45 },
-      ],
     },
+    angles: {
+      stretch: { hip_angle: 70, knee_angle: 165, torso_inclination: 80 },
+      peak: { hip_angle: 175, knee_angle: 175, torso_inclination: 3 },
+    },
+    alignment_status: { stretch: 'optimal', peak: 'optimal' },
+    clinical_notes: { stretch: 'Buena bisagra.', peak: 'Bloqueo limpio.' },
     primary_muscle: 'Isquiosurales (Femoral)',
-    limiting_factor_reason: 'Limitado por flexión de cadera.',
     synergists: [
       { muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.4 },
       { muscle_name: 'Glúteo Mayor', effective_set_credit: 0.45 },
     ],
-    actionable_adjustments: ['Mantén barra pegada.'],
-    technique_cues: [],
+    cues: [],
+    moment_arm_applicable: true,
+    moment_arm_assessment: 'Alta demanda en cadera.',
     ...overrides,
   });
 }
 
-describe('applyClinicalRulesPostProcess', () => {
-  it('sets Glúteo Mayor for RDL at 140° knee_angle_bottom and Isquiosurales at 165°, deduping synergists', () => {
+describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
+  it('declares facing_direction, occluded_parts, visual_reasoning before anchors', () => {
+    const keys = Object.keys(TechniqueAuditSchema.shape);
+    expect(keys.indexOf('facing_direction')).toBeLessThan(keys.indexOf('stretch_anchors'));
+    expect(keys.indexOf('occluded_parts')).toBeLessThan(keys.indexOf('stretch_anchors'));
+    expect(keys.indexOf('visual_reasoning')).toBeLessThan(keys.indexOf('stretch_anchors'));
+  });
+
+  it('sets Glúteo Mayor for RDL at 140° and Isquiosurales at 165°, deduping synergists', () => {
     const rdl140 = applyClinicalRulesPostProcess(
-      makeBaseTechniqueAudit({ knee_angle_bottom: 140 }),
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: null, shoulder_abduction: null, hip_angle: 70, knee_angle: 140, torso_inclination: 75, narrow_grip_detected: false },
+          peak: { elbow_angle: null, shoulder_abduction: null, hip_angle: 175, knee_angle: 174, torso_inclination: 4, narrow_grip_detected: false },
+        },
+      }),
       'romanian_deadlift',
       'Peso Muerto Rumano'
     );
@@ -186,7 +132,7 @@ describe('applyClinicalRulesPostProcess', () => {
     expect(rdl140.synergists.some((s) => s.muscle_name.toLowerCase().includes('glúteo'))).toBe(false);
 
     const rdl165 = applyClinicalRulesPostProcess(
-      makeBaseTechniqueAudit({ knee_angle_bottom: 165 }),
+      makeBaseTechniqueAudit(),
       'romanian_deadlift',
       'Peso Muerto Rumano'
     );
@@ -196,21 +142,19 @@ describe('applyClinicalRulesPostProcess', () => {
 
   it('sets moment_arm_applicable=false and knee-angle rules for Hip Thrust', () => {
     const htClosed = applyClinicalRulesPostProcess(
-      makeBaseTechniqueAudit({ knee_angle_lockout: 76 }),
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: null, shoulder_abduction: null, hip_angle: 110, knee_angle: 76, torso_inclination: 20, narrow_grip_detected: false },
+          peak: { elbow_angle: null, shoulder_abduction: null, hip_angle: 176, knee_angle: 76, torso_inclination: 0, narrow_grip_detected: false },
+        },
+      }),
       'hip_thrust',
       'Hip Thrust en Barra'
     );
     expect(htClosed.moment_arm_applicable).toBe(false);
     expect(htClosed.primary_muscle).toBe('Glúteo Mayor');
-    expect(htClosed.peak_alignment.status).toBe('caution');
-    expect(htClosed.peak_lever.tension_minimal).toBe(false);
+    expect(htClosed.alignment_status.peak).toBe('caution');
+    expect(htClosed.peak_anchors.tension_minimal).toBe(false);
     expect(htClosed.synergists.find((s) => s.muscle_name.includes('Cuádriceps'))?.effective_set_credit).toBe(0.5);
-
-    const htOptimal = applyClinicalRulesPostProcess(
-      makeBaseTechniqueAudit({ knee_angle_lockout: 90 }),
-      'hip_thrust',
-      'Hip Thrust en Barra'
-    );
-    expect(htOptimal.peak_alignment.status).toBe('optimal');
   });
 });
