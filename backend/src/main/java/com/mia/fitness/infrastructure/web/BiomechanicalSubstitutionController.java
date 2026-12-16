@@ -1,11 +1,14 @@
 package com.mia.fitness.infrastructure.web;
 
 import com.mia.fitness.application.dto.BiomechanicalAlternativeDto;
+import com.mia.fitness.application.dto.BiomechanicsAgentRequestDto;
+import com.mia.fitness.application.dto.BiomechanicsAgentResponseDto;
 import com.mia.fitness.application.dto.SubstitutionRequestDto;
 import com.mia.fitness.application.dto.TelemetryAnalysisResponseDto;
 import com.mia.fitness.application.dto.VideoTelemetryDto;
 import com.mia.fitness.application.service.BiomechanicalSubstitutionService;
 import com.mia.fitness.application.service.VideoTelemetryAnalysisService;
+import com.mia.fitness.infrastructure.client.BiomechanicsAgentClient;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -24,13 +27,16 @@ public class BiomechanicalSubstitutionController {
 
     private final BiomechanicalSubstitutionService substitutionService;
     private final VideoTelemetryAnalysisService videoTelemetryService;
+    private final BiomechanicsAgentClient biomechanicsAgentClient;
 
     public BiomechanicalSubstitutionController(
             BiomechanicalSubstitutionService substitutionService,
-            VideoTelemetryAnalysisService videoTelemetryService
+            VideoTelemetryAnalysisService videoTelemetryService,
+            BiomechanicsAgentClient biomechanicsAgentClient
     ) {
         this.substitutionService = substitutionService;
         this.videoTelemetryService = videoTelemetryService;
+        this.biomechanicsAgentClient = biomechanicsAgentClient;
     }
 
     @PostMapping("/substitute")
@@ -52,6 +58,17 @@ public class BiomechanicalSubstitutionController {
             @Valid @RequestBody VideoTelemetryDto telemetry
     ) {
         TelemetryAnalysisResponseDto analysis = videoTelemetryService.processTelemetry(username, telemetry);
+        return ResponseEntity.ok(analysis);
+    }
+
+    @PostMapping("/analyze-keyframes")
+    @Operation(summary = "Análisis biomecánico determinista + RAG vía Agente Python",
+            description = "Reenvía los landmarks clave de MediaPipe al microservicio FastAPI para cálculo " +
+                    "geométrico exacto, guardrails y diagnóstico técnico con pgvector")
+    public ResponseEntity<BiomechanicsAgentResponseDto> analyzeKeyframesWithAgent(
+            @Valid @RequestBody BiomechanicsAgentRequestDto request
+    ) {
+        BiomechanicsAgentResponseDto analysis = biomechanicsAgentClient.analyzeKeyframes(request);
         return ResponseEntity.ok(analysis);
     }
 }

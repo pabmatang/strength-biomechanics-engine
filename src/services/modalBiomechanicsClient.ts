@@ -371,6 +371,24 @@ export interface LeverAnchorsData {
   force_line?: { ux: number; uy: number } | null;
 }
 
+export interface PythonAgentReport {
+  status: 'analyzed' | 'low_confidence';
+  computed_metrics: {
+    stretch_primary_angle_deg?: number | null;
+    contraction_primary_angle_deg?: number | null;
+    rom_degrees?: number | null;
+    stretch_secondary_angle_deg?: number | null;
+    contraction_secondary_angle_deg?: number | null;
+    stretch_moment_arm_norm?: number | null;
+    contraction_moment_arm_norm?: number | null;
+    primary_joint_name?: string;
+  };
+  resistance_profile_match: string;
+  primary_correction: string;
+  hypertrophy_notes: string;
+  confidence_warnings: string[];
+}
+
 export interface BiomechanicsAnalysisResponse {
   fps: number;
   duration: number;
@@ -467,6 +485,7 @@ export interface BiomechanicsAnalysisResponse {
   vlm_error?: string | null;
   vlm_mode?: 'video_mp4' | 'keyframes_jpeg' | 'fallback';
   vlm_model_used?: string | null;
+  python_agent_report?: PythonAgentReport | null;
   frames: BiomechanicsFrame[];
 }
 
