@@ -67,6 +67,11 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
     /row|remo|t_bar|gironda|dorian|bench_press|incline_press|chest_press|lat_pulldown|pulldown|jal[oó]n|shoulder_press|overhead_press|bicep|tricep|curl|pushdown|dips|fondos|fly|p[aá]jaro|face_pull/i.test(
       exerciseType || ''
     );
+  const isLowerBodyInspect =
+    !isUpperBodyInspect &&
+    /romanian_deadlift|deadlift|peso_muerto|rdl|hip_thrust|glute_bridge|squat|sentadilla|leg_press|prensa|leg_extension|leg_curl|curl_femoral|back_extension|glute|lunge|zancada/i.test(
+      exerciseType || ''
+    );
   const rawOverlay = frame.joint_overlay || {};
   const imgW = frame.img_w ?? 1000;
   const imgH = frame.img_h ?? 1000;
@@ -75,6 +80,7 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
   for (const [k, pt] of Object.entries(rawOverlay)) {
     if (!pt) continue;
     if (isUpperBodyInspect && (k === 'knee' || k === 'ankle')) continue;
+    if (isLowerBodyInspect && (k === 'elbow' || k === 'wrist')) continue;
     overlay[k] = [(pt[0] / 1000) * imgW, (pt[1] / 1000) * imgH];
   }
   const arcs: AlignmentAngleArc[] = frame.angle_arcs || [];
@@ -92,6 +98,12 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
         ['shoulder', 'hip', '#F59E0B'],
         ['shoulder', 'elbow', '#38BDF8'],
         ['elbow', 'wrist', '#38BDF8'],
+      ]
+    : isLowerBodyInspect
+    ? [
+        ['shoulder', 'hip', '#F59E0B'],
+        ['hip', 'knee', '#38BDF8'],
+        ['knee', 'ankle', '#38BDF8'],
       ]
     : [
         ['shoulder', 'hip', '#F59E0B'],
@@ -166,6 +178,9 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
 
               {/* Angle arcs & floating pills */}
               {arcs.filter((arc) => {
+                if (isLowerBodyInspect && arc.id === 'elbow') {
+                  return false;
+                }
                 if (arc.id === 'elbow' && arcs.some((o) => o.id === 'hip' || o.id === 'knee')) {
                   const vE = overlay[arc.vertex];
                   const vH = overlay.hip;
@@ -290,13 +305,14 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
                       mVal !== null &&
                       mVal !== undefined &&
                       !Number.isNaN(Number(mVal)) &&
-                      (mKey === 'elbow' ||
-                        mKey === 'elbow_deg' ||
-                        shouldDisplayAlignmentMetric(mKey, exerciseType, cameraPlane))
+                      shouldDisplayAlignmentMetric(mKey, exerciseType, cameraPlane)
                   )
                   .map(([mKey, mVal]) => {
                     const { label, formatted } = formatAlignmentMetric(mKey, Number(mVal));
-                    const isHtKnee = isHipThrust && (mKey === 'knee_deg' || mKey === 'knee');
+                    const isPeakPhase =
+                      frame.id === 'contraction' ||
+                      /bloqueo|contracci[oó]n|lockout|peak/i.test(cardTitle || frame.phase_label || '');
+                    const isHtKnee = isHipThrust && isPeakPhase && (mKey === 'knee_deg' || mKey === 'knee');
                     return (
                       <span
                         key={mKey}

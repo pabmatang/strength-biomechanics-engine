@@ -636,7 +636,7 @@ export function shouldDisplayAlignmentMetric(
   if (cameraPlane !== 'frontal' && (k === 'grip_ratio' || k === 'forearm_inward')) {
     return false;
   }
-  const isLowerOrHinge = /romanian_deadlift|deadlift|peso_muerto|squat|sentadilla|leg_press|prensa|hip_thrust|leg_extension|leg_curl|curl_femoral|back_extension|glute|calf|gemelo|adductor|abductor|lunge|zancada/i.test(
+  const isLowerOrHinge = /romanian_deadlift|deadlift|peso_muerto|rdl|squat|sentadilla|leg_press|prensa|hip_thrust|leg_extension|leg_curl|curl_femoral|back_extension|glute|calf|gemelo|adductor|abductor|lunge|zancada/i.test(
     exerciseStr || ''
   );
   if (isLowerOrHinge) {

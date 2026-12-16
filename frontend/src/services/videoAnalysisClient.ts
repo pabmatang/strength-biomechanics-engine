@@ -182,6 +182,71 @@ function clamp100(v: number): number {
   return Math.max(0, Math.min(100, Number(v.toFixed(1))));
 }
 
+export function mergeVerifiedVlmOverlay1000(
+  frame: PoseLandmarkFrame | undefined,
+  leverAnchors: LeverAnchorsData | null,
+  isUpperBody: boolean
+): Record<string, [number, number]> {
+  const out: Record<string, [number, number]> = {};
+  const j = frame?.joints;
+  const vlmMap: Record<string, Point2D | null | undefined> = {
+    shoulder: leverAnchors?.shoulder_joint,
+    elbow: leverAnchors?.elbow_joint,
+    wrist: leverAnchors?.wrist_joint || (isUpperBody ? leverAnchors?.load_point : null),
+    hip: leverAnchors?.hip_joint,
+    knee: leverAnchors?.knee_joint,
+    ankle: leverAnchors?.ankle_joint,
+  };
+  const keys = isUpperBody
+    ? (['shoulder', 'elbow', 'wrist', 'hip'] as const)
+    : (['shoulder', 'hip', 'knee', 'ankle'] as const);
+
+  for (const k of keys) {
+    const mp = j?.[k];
+    if (mp && mp.score >= 0.45) {
+      out[k] = [clamp1000(mp.x * 1000), clamp1000(mp.y * 1000)];
+    } else if (vlmMap[k]) {
+      out[k] = [clamp1000(vlmMap[k]!.x), clamp1000(vlmMap[k]!.y)];
+    } else if (mp && mp.score >= 0.25) {
+      out[k] = [clamp1000(mp.x * 1000), clamp1000(mp.y * 1000)];
+    }
+  }
+  return out;
+}
+
+function overlay1000ToUnit(overlay1000: Record<string, [number, number]>): Record<string, [number, number]> {
+  const out: Record<string, [number, number]> = {};
+  for (const [k, pt] of Object.entries(overlay1000)) {
+    out[k] = [Number((pt[0] / 1000).toFixed(4)), Number((pt[1] / 1000).toFixed(4))];
+  }
+  return out;
+}
+
+function syncClinicalNoteAngle(
+  note: string,
+  angles: Record<string, number>,
+  vlmAlign: FrameAnglesEval | undefined
+): string {
+  let synced = note;
+  const pairs: Array<[number | undefined, number | null | undefined]> = [
+    [angles.knee, vlmAlign?.knee_angle],
+    [angles.hip, vlmAlign?.hip_angle],
+    [angles.elbow, vlmAlign?.elbow_angle],
+  ];
+  for (const [chosen, rawVlm] of pairs) {
+    if (
+      chosen !== undefined &&
+      rawVlm !== null &&
+      rawVlm !== undefined &&
+      Math.round(rawVlm) !== chosen
+    ) {
+      const oldDeg = Math.round(rawVlm);
+      synced = synced.replace(new RegExp(`\\b${oldDeg}°`, 'g'), `${chosen}°`);
+    }
+  }
+  return synced;
+}
+
 export function extractJointOverlayFromFrame(
   frame: PoseLandmarkFrame | undefined
 ): Record<string, [number, number]> {
@@ -482,42 +547,42 @@ function buildFrameAnglesAndArcs(
   const ak = toPt('ankle');
 
   const pxElbow =
-    sh && el && wr
+    isUpperBody && sh && el && wr
       ? Math.round(computeInternalAngleDegPx(sh, el, wr, imgW, imgH))
-      : frame
-      ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.elbow, frame.joints.wrist))
       : null;
   const pxHip =
     sh && hp && kn
       ? Math.round(computeInternalAngleDegPx(sh, hp, kn, imgW, imgH))
-      : frame
-      ? Math.round(computeAngleDeg(frame.joints.shoulder, frame.joints.hip, frame.joints.knee))
       : null;
   const pxKnee =
     hp && kn && ak
       ? Math.round(computeInternalAngleDegPx(hp, kn, ak, imgW, imgH))
-      : frame
-      ? Math.round(computeAngleDeg(frame.joints.hip, frame.joints.knee, frame.joints.ankle))
       : null;
 
-  const useVlm = cameraView === 'frontal';
-  const elbowDeg = useVlm
-    ? vlmAlign?.elbow_angle ?? pxElbow
-    : pxElbow ?? vlmAlign?.elbow_angle ?? null;
-  const hipDeg = useVlm
-    ? vlmAlign?.hip_angle ?? pxHip
-    : pxHip ?? vlmAlign?.hip_angle ?? null;
-  const kneeDeg = useVlm
-    ? vlmAlign?.knee_angle ?? pxKnee
-    : pxKnee ?? vlmAlign?.knee_angle ?? null;
-  const shAbdDeg = vlmAlign?.shoulder_abduction ?? null;
+  const isObliqueOrFrontal =
+    cameraView === 'frontal' || cameraView === 'oblique' || cameraView === 'rear_oblique';
+  const pickAngle = (pxVal: number | null, vlmValRaw: number | null | undefined): number | null => {
+    const vlmVal =
+      vlmValRaw !== null && vlmValRaw !== undefined && !Number.isNaN(Number(vlmValRaw))
+        ? Math.round(Number(vlmValRaw))
+        : null;
+    if (vlmVal !== null && (isObliqueOrFrontal || pxVal === null || Math.abs(pxVal - vlmVal) > 12)) {
+      return vlmVal;
+    }
+    return pxVal ?? vlmVal;
+  };
 
-  if (elbowDeg !== null) angles.elbow = elbowDeg;
-  if (shAbdDeg !== null) angles.shoulder_abduction = shAbdDeg;
+  const elbowDeg = isUpperBody ? pickAngle(pxElbow, vlmAlign?.elbow_angle) : null;
+  const hipDeg = !isUpperBody ? pickAngle(pxHip, vlmAlign?.hip_angle) : null;
+  const kneeDeg = !isUpperBody ? pickAngle(pxKnee, vlmAlign?.knee_angle) : null;
+  const shAbdDeg = isUpperBody ? vlmAlign?.shoulder_abduction ?? null : null;
+
+  if (isUpperBody && elbowDeg !== null) angles.elbow = elbowDeg;
+  if (isUpperBody && shAbdDeg !== null) angles.shoulder_abduction = shAbdDeg;
   if (!isUpperBody && hipDeg !== null) angles.hip = hipDeg;
   if (!isUpperBody && kneeDeg !== null) angles.knee = kneeDeg;
 
-  if (elbowDeg !== null && sh && el && wr) {
+  if (isUpperBody && elbowDeg !== null && sh && el && wr) {
     arcs.push({
       id: 'elbow',
       label: 'Codo',
@@ -1001,10 +1066,18 @@ export async function runHybridVideoAnalysis(
       peakLeverAnchors.secondary_foot = peakQual.secondaryFoot;
     }
 
-    const stretchJointOverlay = extractJointOverlayFromFrame(frames[stretchIdx]);
-    const peakJointOverlay = extractJointOverlayFromFrame(frames[peakIdx]);
-    const stretchOverlay1000 = extractJointOverlay1000FromFrame(frames[stretchIdx]);
-    const peakOverlay1000 = extractJointOverlay1000FromFrame(frames[peakIdx]);
+    const stretchOverlay1000 = mergeVerifiedVlmOverlay1000(
+      frames[stretchIdx],
+      stretchLeverAnchors,
+      isUpperBody
+    );
+    const peakOverlay1000 = mergeVerifiedVlmOverlay1000(
+      frames[peakIdx],
+      peakLeverAnchors,
+      isUpperBody
+    );
+    const stretchJointOverlay = overlay1000ToUnit(stretchOverlay1000);
+    const peakJointOverlay = overlay1000ToUnit(peakOverlay1000);
 
     const stretchAnglesArcs = buildFrameAnglesAndArcs(
       frames[stretchIdx],
@@ -1023,6 +1096,17 @@ export async function runHybridVideoAnalysis(
       peakVisual.imgW,
       peakVisual.imgH,
       cameraView
+    );
+
+    const stretchClinicalNote = syncClinicalNoteAngle(
+      techniqueResult?.clinical_notes.stretch || 'Posición de máximo estiramiento registrada.',
+      stretchAnglesArcs.angles,
+      techniqueResult?.angles.stretch
+    );
+    const peakClinicalNote = syncClinicalNoteAngle(
+      techniqueResult?.clinical_notes.peak || 'Posición de contracción / bloqueo registrada.',
+      peakAnglesArcs.angles,
+      techniqueResult?.angles.peak
     );
 
     const momentArmApplicable =
@@ -1061,9 +1145,7 @@ export async function runHybridVideoAnalysis(
         angle_arcs: stretchAnglesArcs.arcs,
         status: techniqueResult?.alignment_status.stretch || 'optimal',
         angles: stretchAnglesArcs.angles,
-        clinical_note:
-          techniqueResult?.clinical_notes.stretch ||
-          'Posición de máximo estiramiento registrada.',
+        clinical_note: stretchClinicalNote,
       },
       {
         id: 'contraction',
@@ -1080,9 +1162,7 @@ export async function runHybridVideoAnalysis(
         angle_arcs: peakAnglesArcs.arcs,
         status: techniqueResult?.alignment_status.peak || 'optimal',
         angles: peakAnglesArcs.angles,
-        clinical_note:
-          techniqueResult?.clinical_notes.peak ||
-          'Posición de contracción / bloqueo registrada.',
+        clinical_note: peakClinicalNote,
       },
     ];
 

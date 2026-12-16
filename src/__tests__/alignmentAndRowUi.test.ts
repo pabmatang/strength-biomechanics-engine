@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AlignmentInspectModal } from '../components/AlignmentInspectModal';
 import { resolveUnifiedPrimaryMuscle } from '../components/VideoPoseAnalysisModal';
-import type { AlignmentFrame, BiomechanicsAnalysisResponse } from '../services/modalBiomechanicsClient';
+import { mergeVerifiedVlmOverlay1000 } from '../services/videoAnalysisClient';
+import type { AlignmentFrame, BiomechanicsAnalysisResponse, LeverAnchorsData } from '../services/modalBiomechanicsClient';
+import type { PoseLandmarkFrame } from '../services/localRepCounter';
 
 describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', () => {
   it('overrides static catalog Espalda Alta with dynamic Dorsal Ancho across unifiedPrimaryMuscle', () => {
@@ -90,5 +92,106 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
     expect(html).not.toContain('data-joint="knee"');
     expect(html).not.toContain('data-joint="ankle"');
     expect(html).toContain('Verificado por agente');
+  });
+
+  it('AlignmentInspectModal in RDL & Hip Thrust hides elbow, always shows knee, and shows Óptimo 85°–95° only in Bloqueo', () => {
+    const rdlFrame: AlignmentFrame = {
+      id: 'stretch',
+      title: '1. Fondo',
+      phase_label: '1. Fondo',
+      frame_idx: 12,
+      timestamp_sec: 1.5,
+      snapshot_b64: 'ZmFrZQ==',
+      img_w: 720,
+      img_h: 1280,
+      joint_overlay: {
+        shoulder: [380, 400],
+        elbow: [400, 520],
+        wrist: [420, 660],
+        hip: [660, 460],
+        knee: [500, 700],
+        ankle: [520, 890],
+      },
+      angle_arcs: [
+        { id: 'elbow', label: 'Codo', degrees: 170, a: 'shoulder', vertex: 'elbow', b: 'wrist', color: '#38BDF8' },
+        { id: 'hip', label: 'Cadera', degrees: 72, a: 'shoulder', vertex: 'hip', b: 'knee', color: '#F59E0B' },
+        { id: 'knee', label: 'Rodilla', degrees: 154, a: 'hip', vertex: 'knee', b: 'ankle', color: '#34D399' },
+      ],
+      status: 'optimal',
+      angles: { elbow: 170, hip: 72, knee: 154 },
+      clinical_note: 'Bisagra controlada.',
+    };
+
+    const rdlHtml = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: rdlFrame,
+        cardTitle: '1. Fondo',
+        exerciseType: 'romanian_deadlift',
+        cameraPlane: 'lateral',
+        onClose: () => {},
+      })
+    );
+
+    expect(rdlHtml).not.toContain('Ángulo de codo');
+    expect(rdlHtml).not.toContain('data-joint="elbow"');
+    expect(rdlHtml).toContain('Ángulo de rodilla');
+    expect(rdlHtml).toContain('154°');
+    expect(rdlHtml).toContain('data-joint="knee"');
+
+    const htStretchHtml = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: { ...rdlFrame, id: 'stretch', angles: { hip: 112, knee: 82 } },
+        cardTitle: '1. Fondo',
+        exerciseType: 'hip_thrust',
+        cameraPlane: 'oblique',
+        isHipThrust: true,
+        onClose: () => {},
+      })
+    );
+    expect(htStretchHtml).not.toContain('Óptimo 85°–95°');
+    expect(htStretchHtml).not.toContain('Ángulo de codo');
+
+    const htPeakHtml = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: { ...rdlFrame, id: 'contraction', title: '2. Bloqueo', phase_label: '2. Bloqueo', angles: { hip: 175, knee: 90 } },
+        cardTitle: '2. Bloqueo',
+        exerciseType: 'hip_thrust',
+        cameraPlane: 'oblique',
+        isHipThrust: true,
+        onClose: () => {},
+      })
+    );
+    expect(htPeakHtml).toContain('Óptimo 85°–95°');
+    expect(htPeakHtml).toContain('90°');
+  });
+
+  it('mergeVerifiedVlmOverlay1000 uses VLM anchors when MediaPipe hip/knee are occluded (< 0.45) in RDL', () => {
+    const occludedMpFrame: PoseLandmarkFrame = {
+      timeSec: 1.5,
+      personPresent: true,
+      lockedSide: 'right',
+      joints: {
+        shoulder: { x: 0.38, y: 0.40, score: 0.92 },
+        elbow: { x: 0.40, y: 0.52, score: 0.85 },
+        wrist: { x: 0.42, y: 0.66, score: 0.85 },
+        hip: { x: 0.50, y: 0.50, score: 0.20 }, // occluded!
+        knee: { x: 0.50, y: 0.50, score: 0.15 }, // occluded!
+        ankle: { x: 0.52, y: 0.89, score: 0.88 },
+      },
+    };
+    const vlmAnchors: LeverAnchorsData = {
+      load_point: { x: 420, y: 660 },
+      shoulder_joint: { x: 380, y: 400 },
+      hip_joint: { x: 680, y: 460 },
+      knee_joint: { x: 510, y: 700 },
+      ankle_joint: { x: 520, y: 890 },
+    };
+
+    const merged = mergeVerifiedVlmOverlay1000(occludedMpFrame, vlmAnchors, false);
+    expect(merged.hip).toEqual([680, 460]);
+    expect(merged.knee).toEqual([510, 700]);
+    expect(merged.ankle).toEqual([520, 890]);
+    expect(merged.elbow).toBeUndefined();
+    expect(merged.wrist).toBeUndefined();
   });
 });

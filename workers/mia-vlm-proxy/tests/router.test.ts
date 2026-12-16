@@ -297,4 +297,34 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(wideRow.primary_muscle).toBe('Espalda Alta (Trapecio y Deltoides Posterior)');
     expect(wideRow.synergists.some((s) => s.muscle_name.includes('Dorsal Ancho'))).toBe(true);
   });
+
+  it('classifies RDL at 154° as Glúteo Mayor and Conventional Deadlift at 118° as Cuádriceps', () => {
+    const rdl154 = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: null, shoulder_abduction: null, hip_angle: 72, knee_angle: 154, torso_inclination: 75, narrow_grip_detected: false },
+          peak: { elbow_angle: null, shoulder_abduction: null, hip_angle: 175, knee_angle: 174, torso_inclination: 4, narrow_grip_detected: false },
+        },
+        primary_muscle: 'Isquiosurales (Femoral)',
+      }),
+      'romanian_deadlift',
+      'Peso Muerto Rumano'
+    );
+    expect(rdl154.primary_muscle).toBe('Glúteo Mayor');
+    expect(rdl154.synergists.some((s) => s.muscle_name.includes('Isquios'))).toBe(true);
+
+    const dl118 = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: null, shoulder_abduction: null, hip_angle: 68, knee_angle: 118, torso_inclination: 52, narrow_grip_detected: false },
+          peak: { elbow_angle: null, shoulder_abduction: null, hip_angle: 176, knee_angle: 175, torso_inclination: 3, narrow_grip_detected: false },
+        },
+        primary_muscle: 'Isquiosurales (Femoral)',
+      }),
+      'deadlift',
+      'Peso Muerto Convencional'
+    );
+    expect(dl118.primary_muscle).toBe('Cuádriceps');
+    expect(dl118.synergists.some((s) => s.muscle_name.includes('Glúteo'))).toBe(true);
+  });
 });

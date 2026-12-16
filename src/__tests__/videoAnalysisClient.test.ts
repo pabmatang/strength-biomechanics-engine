@@ -423,4 +423,117 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     expect(res.moment_arm_applicable).toBe(false);
     expect(res.total_reps).toBe(2);
   });
+
+  it('oblique Hip Thrust uses VLM anatomical angle as single source of truth across pill, SVG arc, and clinical_note', async () => {
+    vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
+    vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
+
+    const frames = buildHipThrustFrames(60);
+    // Give hip/knee/ankle oblique 2D coordinates whose projected angle differs from 90°
+    for (const f of frames) {
+      f.joints.hip = { x: 0.42, y: 0.48, score: 0.95 };
+      f.joints.knee = { x: 0.65, y: 0.42, score: 0.95 };
+      f.joints.ankle = { x: 0.78, y: 0.62, score: 0.95 };
+    }
+
+    mockRunLocalPoseExtraction.mockResolvedValue({
+      frames,
+      lockedSide: 'right',
+      delegateUsed: 'GPU',
+      decoderMode: 'webcodecs',
+      poseLatencyMs: 250,
+    });
+    mockBuildContactSheet.mockResolvedValue({
+      contactSheetBase64: 'ZmFrZV9zaGVldA==',
+      tileFrameIndices: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55],
+      tileTimestampsSec: [0, 0.33, 0.67, 1, 1.33, 1.67, 2, 2.33, 2.67, 3, 3.33, 3.67],
+    });
+    mockExtractTightGrid.mockResolvedValue({
+      cleanHdBase64: 'ZmFrZV9oZA==',
+      gridBase64: 'ZmFrZV9ncmlk',
+      cropRect: { x: 0, y: 0, w: 1, h: 1 },
+      mpWristCrop100: null,
+      imgW: 720,
+      imgH: 1280,
+    });
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/v1/select-keyframes')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                scene_valid: true,
+                stretch_tile_idx: 0,
+                peak_tile_idx: 3,
+                camera_view: 'oblique',
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 300,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/v1/analyze-technique')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                facing_direction: 'right',
+                occluded_parts: [],
+                visual_reasoning: 'Hip thrust plano oblicuo.',
+                stretch_anchors: { load_point: { x: 50, y: 65 } },
+                peak_anchors: { load_point: { x: 50, y: 40 }, tension_minimal: false },
+                angles: { stretch: { hip_angle: 112, knee_angle: 86 }, peak: { hip_angle: 175, knee_angle: 90 } },
+                alignment_status: { stretch: 'optimal', peak: 'optimal' },
+                clinical_notes: {
+                  stretch: 'Buena flexión inicial.',
+                  peak: 'Tibia vertical en bloqueo (~90°): máximo aislamiento en Glúteo Mayor.',
+                },
+                primary_muscle: 'Glúteo Mayor',
+                synergists: [],
+                cues: [],
+                moment_arm_applicable: false,
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 400,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: { all_accurate: true, correction_note: '', stretch_corrections: {}, peak_corrections: {} },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.5-flash-lite',
+            latencyMs: 200,
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const res = await runHybridVideoAnalysis(
+      new Blob(['fake'], { type: 'video/mp4' }),
+      {
+        exerciseType: 'hip_thrust',
+        exerciseName: 'Hip Thrust',
+        targetMuscle: 'Glúteo Mayor',
+        loadType: 'free_weight',
+      },
+      'test-ht-oblique',
+      { range: { startTime: 0, endTime: 4 }, videoUrl: 'blob:fake-ht-oblique' }
+    );
+
+    const peakFrame = res.alignment_frames?.find((f) => f.id === 'contraction');
+    const kneeArc = peakFrame?.angle_arcs?.find((a) => a.id === 'knee');
+    expect(peakFrame?.angles?.knee).toBe(90);
+    expect(kneeArc?.degrees).toBe(90);
+    expect(peakFrame?.clinical_note).toContain('90°');
+    expect(peakFrame?.angles?.elbow).toBeUndefined();
+  });
 });

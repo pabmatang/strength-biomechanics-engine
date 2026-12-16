@@ -966,7 +966,7 @@ const SingleSnapshotCanvas: React.FC<{
 
   return (
     <div ref={containerRef} className="relative rounded-2xl overflow-hidden border border-slate-800 bg-black group flex flex-col items-center">
-      <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5 pointer-events-none">
+      <div className="absolute top-2 left-2 right-11 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
         <span className="px-2 py-0.5 rounded-lg bg-black/85 backdrop-blur-md border border-slate-700 text-white text-[10px] font-black shadow-lg">
           {title}
         </span>

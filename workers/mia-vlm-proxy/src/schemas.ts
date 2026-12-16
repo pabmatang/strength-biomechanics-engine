@@ -253,7 +253,10 @@ export function applyClinicalRulesPostProcess(
 ): TechniqueAudit {
   const ex = `${exerciseType} ${exerciseName}`.toLowerCase();
   const isHipThrust = /hip_thrust|hip thrust|glute_bridge|puente/.test(ex);
-  const isRdl = /romanian_deadlift|deadlift|peso muerto|rdl/.test(ex);
+  const isConventionalDeadlift =
+    (/\bdeadlift\b|peso muerto convencional/.test(ex) && !/romanian|rumano|rdl/.test(ex)) ||
+    exerciseType.trim().toLowerCase() === 'deadlift';
+  const isRdl = !isConventionalDeadlift && /romanian_deadlift|deadlift|peso muerto|rdl/.test(ex);
   const isPullRow = /row|remo|t_bar|gironda|dorian|pulldown|jal[oó]n/.test(ex);
 
   let stretchAng = sanitizeAngles(parsed.angles.stretch);
@@ -302,14 +305,48 @@ export function applyClinicalRulesPostProcess(
         ];
       }
     }
+  } else if (isConventionalDeadlift) {
+    peakAnchors = { ...peakAnchors, tension_minimal: true };
+    const knBot = clampAngle(stretchAng.knee_angle, 70, 180) ?? 135;
+    stretchAng = { ...stretchAng, knee_angle: knBot };
+    if (knBot <= 125) {
+      primMuscle = 'Cuádriceps';
+      syns = [
+        { muscle_name: 'Glúteo Mayor', effective_set_credit: 0.55 },
+        { muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.45 },
+        { muscle_name: 'Erectores Espinales', effective_set_credit: 0.35 },
+      ];
+      limReason = `Salida profunda desde el suelo (rodilla ${knBot}° <= 125°): cadera baja y mayor demanda de extensión de rodilla en Cuádriceps.`;
+    } else if (knBot <= 152) {
+      primMuscle = 'Glúteo Mayor';
+      syns = [
+        { muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.55 },
+        { muscle_name: 'Cuádriceps', effective_set_credit: 0.4 },
+        { muscle_name: 'Erectores Espinales', effective_set_credit: 0.35 },
+      ];
+      limReason = `Flexión intermedia de rodilla (${knBot}°): máxima demanda extensora de cadera sobre Glúteo Mayor.`;
+    } else {
+      primMuscle = 'Isquiosurales (Femoral)';
+      syns = [
+        { muscle_name: 'Glúteo Mayor', effective_set_credit: 0.55 },
+        { muscle_name: 'Erectores Espinales', effective_set_credit: 0.35 },
+      ];
+      limReason = `Cadera alta en salida (rodilla ${knBot}° > 152°): máxima tensión sobre Isquiosurales (Femoral).`;
+    }
   } else if (isRdl) {
     peakAnchors = { ...peakAnchors, tension_minimal: true };
     const knBot = clampAngle(stretchAng.knee_angle, 105, 180) ?? 160;
     stretchAng = { ...stretchAng, knee_angle: knBot };
-    if (knBot <= 152) {
+    if (knBot <= 156) {
       primMuscle = 'Glúteo Mayor';
       if (!syns.some((s) => /isquio|femoral/i.test(s.muscle_name))) {
         syns.unshift({ muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.55 });
+      }
+      if (!syns.some((s) => /erect/i.test(s.muscle_name))) {
+        syns.push({ muscle_name: 'Erectores Espinales', effective_set_credit: 0.3 });
+      }
+      if (!syns.some((s) => /antebrazo|agarre/i.test(s.muscle_name))) {
+        syns.push({ muscle_name: 'Antebrazos / Agarre', effective_set_credit: 0.2 });
       }
       if (!/gl[uú]teo/i.test(limReason)) {
         limReason = `Flexión notable de rodilla (${knBot}°): acorta distalmente los isquiosurales y desplaza la mayor demanda mecánica al Glúteo Mayor.`;
@@ -318,6 +355,12 @@ export function applyClinicalRulesPostProcess(
       primMuscle = 'Isquiosurales (Femoral)';
       if (!syns.some((s) => /gl[uú]teo/i.test(s.muscle_name))) {
         syns.unshift({ muscle_name: 'Glúteo Mayor', effective_set_credit: 0.55 });
+      }
+      if (!syns.some((s) => /erect/i.test(s.muscle_name))) {
+        syns.push({ muscle_name: 'Erectores Espinales', effective_set_credit: 0.3 });
+      }
+      if (!syns.some((s) => /antebrazo|agarre/i.test(s.muscle_name))) {
+        syns.push({ muscle_name: 'Antebrazos / Agarre', effective_set_credit: 0.2 });
       }
       if (!/isquio|femoral/i.test(limReason)) {
         limReason = `Piernas semirrígidas (rodilla ${knBot}°): máxima elongación y demanda mecánica sobre Isquiosurales.`;
