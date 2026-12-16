@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callVlmWithFallback, type RouterEnv } from '../src/router';
+import { callVlmWithFallback, stripDataUriPrefix, type RouterEnv } from '../src/router';
+import workerHandler from '../src/index';
 import {
   applyClinicalRulesPostProcess,
   KeyframeSelectionSchema,
@@ -210,5 +211,90 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(verify.all_accurate).toBe(false);
     expect(verify.stretch_corrections?.shoulder_joint).toEqual({ x: 49, y: 43 });
     expect(verify.peak_corrections).toEqual({});
+  });
+
+  it('stripDataUriPrefix strips data:image/jpeg;base64, and whitespace in /v1/verify-anchors before Gemini payload', async () => {
+    const cleaned = stripDataUriPrefix('  data:image/jpeg;base64,QUJD\nREVG  ');
+    expect(cleaned.mimeType).toBe('image/jpeg');
+    expect(cleaned.data).toBe('QUJDREVG');
+
+    let capturedInlineData = '';
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const bodyObj = JSON.parse(String(init?.body || '{}'));
+      capturedInlineData = bodyObj?.contents?.[0]?.parts?.[1]?.inline_data?.data || '';
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      all_accurate: true,
+                      correction_note: '',
+                      stretch_corrections: {},
+                      peak_corrections: {},
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const fakeB64 = 'A'.repeat(64);
+    const req = new Request('https://mia-vlm-proxy.example.workers.dev/v1/verify-anchors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        combinedAnnotatedBase64: `data:image/jpeg;base64,${fakeB64}\n`,
+        exerciseFamily: 'pull',
+        facingDirection: 'right',
+        stretchAnchors: { load_point: { x: 75, y: 50 } },
+        peakAnchors: { load_point: { x: 55, y: 50 } },
+      }),
+    });
+
+    const resp = await workerHandler.fetch(req, { GEMINI_API_KEY: 'test-gemini' });
+    expect(resp.status).toBe(200);
+    expect(capturedInlineData).toBe(fakeB64);
+    expect(capturedInlineData.startsWith('data:')).toBe(false);
+  });
+
+  it('classifies row_machine dynamically: shoulder_abduction 42° -> Dorsal Ancho, 68° -> Espalda Alta', () => {
+    const closeRow = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: 162, shoulder_abduction: 40, hip_angle: null, knee_angle: null, torso_inclination: 15, narrow_grip_detected: false },
+          peak: { elbow_angle: 74, shoulder_abduction: 42, hip_angle: null, knee_angle: null, torso_inclination: 15, narrow_grip_detected: false },
+        },
+        primary_muscle: 'Espalda Alta',
+      }),
+      'row_machine',
+      'Technogym Pure Strength Row'
+    );
+    expect(closeRow.row_grip_profile).toBe('close_lat');
+    expect(closeRow.primary_muscle).toBe('Dorsal Ancho');
+    expect(closeRow.synergists.some((s) => s.muscle_name.includes('Espalda Alta'))).toBe(true);
+    expect(closeRow.synergists.some((s) => s.muscle_name.includes('Deltoides Posterior'))).toBe(true);
+
+    const wideRow = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: 160, shoulder_abduction: 65, hip_angle: null, knee_angle: null, torso_inclination: 15, narrow_grip_detected: false },
+          peak: { elbow_angle: 82, shoulder_abduction: 68, hip_angle: null, knee_angle: null, torso_inclination: 15, narrow_grip_detected: false },
+        },
+        primary_muscle: 'Dorsal Ancho',
+      }),
+      'row_machine',
+      'Technogym Pure Strength Row'
+    );
+    expect(wideRow.row_grip_profile).toBe('wide_upper_back');
+    expect(wideRow.primary_muscle).toBe('Espalda Alta (Trapecio y Deltoides Posterior)');
+    expect(wideRow.synergists.some((s) => s.muscle_name.includes('Dorsal Ancho'))).toBe(true);
   });
 });

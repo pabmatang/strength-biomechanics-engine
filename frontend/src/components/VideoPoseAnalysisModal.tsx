@@ -3221,21 +3221,15 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
   // Single source of truth for primary muscle across header, exercise card & stimulus block
   const unifiedPrimaryMuscle = useMemo(() => {
-    const stim = analysisData?.stimulus_and_specificity;
-    const isDynamicRdl = /rdl|romanian|deadlift|peso_muerto|rumano/i.test(
-      catalogMachine?.canonicalExerciseType || selectedExerciseId || activeExercise.exerciseType || ''
-    );
-    if (isDynamicRdl && stim?.limiting_factor?.muscle_name) {
-      return stim.limiting_factor.muscle_name;
-    }
-    return (
-      catalogMachine?.muscleGroupLabel ||
-      activeMuscleGroup?.name ||
-      stim?.limiting_factor?.muscle_name ||
-      stim?.target_muscle ||
-      formatMuscleTarget(activeExercise.targetMuscle) ||
-      'Objetivo'
-    );
+    return resolveUnifiedPrimaryMuscle({
+      analysisData,
+      catalogMuscleLabel: catalogMachine?.muscleGroupLabel,
+      activeMuscleGroupName: activeMuscleGroup?.name,
+      exerciseType: catalogMachine?.canonicalExerciseType || activeExercise.exerciseType,
+      exerciseName: activeExercise.name,
+      selectedExerciseId,
+      fallbackTargetMuscle: formatMuscleTarget(activeExercise.targetMuscle),
+    });
   }, [catalogMachine, activeMuscleGroup, analysisData, activeExercise, selectedExerciseId]);
 
   // 1-line compact executive summary bar above the 2 tabs (hidden when insufficient)
@@ -5402,6 +5396,42 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
     </div>
   );
 };
+
+export function resolveUnifiedPrimaryMuscle(params: {
+  analysisData: BiomechanicsAnalysisResponse | null;
+  catalogMuscleLabel?: string | null;
+  activeMuscleGroupName?: string | null;
+  exerciseType?: string;
+  exerciseName?: string;
+  selectedExerciseId?: string;
+  fallbackTargetMuscle?: string;
+}): string {
+  const {
+    analysisData,
+    catalogMuscleLabel,
+    activeMuscleGroupName,
+    exerciseType,
+    exerciseName,
+    selectedExerciseId,
+    fallbackTargetMuscle,
+  } = params;
+  const stim = analysisData?.stimulus_and_specificity;
+  const isDynamicExercise = /rdl|romanian|deadlift|peso_muerto|rumano|row|remo|t_bar|gironda|dorian/i.test(
+    `${exerciseType || ''} ${exerciseName || ''} ${selectedExerciseId || ''}`
+  );
+  if (isDynamicExercise && stim?.limiting_factor?.muscle_name) {
+    return stim.limiting_factor.muscle_name;
+  }
+  return (
+    (analysisData?.vlm_used ? stim?.limiting_factor?.muscle_name : undefined) ||
+    catalogMuscleLabel ||
+    activeMuscleGroupName ||
+    stim?.limiting_factor?.muscle_name ||
+    stim?.target_muscle ||
+    fallbackTargetMuscle ||
+    'Objetivo'
+  );
+}
 
 export const VideoPoseAnalysisModal: React.FC<VideoPoseAnalysisModalProps> = (props) => {
   if (!props.isOpen) return null;

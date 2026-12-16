@@ -173,6 +173,7 @@ export const TechniqueAuditSchema = z.object({
       peak: 'Posición de bloqueo registrada.',
     }),
   primary_muscle: z.string().optional().default('Músculo objetivo'),
+  row_grip_profile: z.enum(['close_lat', 'wide_upper_back']).nullable().optional().default(null),
   synergists: z.array(SynergistItemSchema).catch([]),
   cues: z.array(TechniqueCueSchema).catch([]),
   moment_arm_applicable: z.boolean().optional().default(true),
@@ -262,6 +263,7 @@ export function applyClinicalRulesPostProcess(
   let stretchNote = parsed.clinical_notes.stretch;
   let peakNote = parsed.clinical_notes.peak;
   let primMuscle = parsed.primary_muscle;
+  let rowGripProfile = parsed.row_grip_profile ?? null;
   let limReason = parsed.limiting_factor_reason;
   let syns = [...parsed.synergists];
   let momentApplicable = !isHipThrust && parsed.moment_arm_applicable;
@@ -321,12 +323,56 @@ export function applyClinicalRulesPostProcess(
         limReason = `Piernas semirrígidas (rodilla ${knBot}°): máxima elongación y demanda mecánica sobre Isquiosurales.`;
       }
     }
-  } else if (isPullRow) {
+  } else if (isPullRow && !/pulldown|jal[oó]n/.test(ex)) {
     const abd = peakAng.shoulder_abduction ?? stretchAng.shoulder_abduction;
-    if (abd !== null && abd <= 35) {
+    const isCloseLat =
+      abd !== null ? abd <= 48 : rowGripProfile === 'close_lat' || /dorsal/i.test(primMuscle);
+    const isWideUpper =
+      abd !== null ? abd > 48 : rowGripProfile === 'wide_upper_back';
+
+    if (isCloseLat) {
+      rowGripProfile = 'close_lat';
       primMuscle = 'Dorsal Ancho';
-    } else if (abd !== null && abd >= 42) {
+      syns = [
+        {
+          muscle_name: 'Espalda Alta (Trapecio y Romboides)',
+          effective_set_credit: 0.45,
+          reason: 'Asiste en la retracción y estabilidad escapular.',
+        },
+        {
+          muscle_name: 'Deltoides Posterior',
+          effective_set_credit: 0.35,
+          reason: 'Contribuye en la extensión horizontal del hombro.',
+        },
+        {
+          muscle_name: 'Flexores del Codo (Braquial y Bíceps)',
+          effective_set_credit: 0.25,
+          reason: 'Transmiten la tracción desde el agarre.',
+        },
+      ];
+      if (!/dorsal/i.test(limReason)) {
+        limReason =
+          'Agarre cerrado/neutro con codos pegados al torso (extensión de hombro): máxima demanda mecánica en Dorsal Ancho.';
+      }
+    } else if (isWideUpper) {
+      rowGripProfile = 'wide_upper_back';
       primMuscle = 'Espalda Alta (Trapecio y Deltoides Posterior)';
+      syns = [
+        {
+          muscle_name: 'Dorsal Ancho',
+          effective_set_credit: 0.4,
+          reason: 'Asiste en la extensión del hombro durante el inicio de la tracción.',
+        },
+        {
+          muscle_name: 'Flexores del Codo (Braquial y Bíceps)',
+          effective_set_credit: 0.25,
+          reason: 'Transmiten la tracción desde el agarre.',
+        },
+      ];
+      if (!/espalda alta|trapecio/i.test(limReason)) {
+        limReason =
+          'Agarre abierto/prono con codos separados del torso (abducción horizontal): máxima demanda mecánica en Espalda Alta (Trapecio y Deltoides Posterior).';
+      }
     }
   }
 
@@ -337,6 +383,7 @@ export function applyClinicalRulesPostProcess(
     alignment_status: { stretch: stretchStatus, peak: peakStatus },
     clinical_notes: { stretch: stretchNote, peak: peakNote },
     primary_muscle: primMuscle,
+    row_grip_profile: rowGripProfile,
     limiting_factor_reason: limReason,
     synergists: dedupeSynergists(primMuscle, syns),
     peak_anchors: peakAnchors,

@@ -64,6 +64,7 @@ REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
    - "force_mode":
      * "gravity_vertical": peso libre (RDL, sentadilla, curl, press con mancuernas/barra). "force_origin" = { "x": load_point.x, "y": 100 }.
      * "directed_axis": poleas, remos en máquina, presses convergentes/divergentes, jalones. "load_point" = agarre/mano; "force_origin" = punto hacia el que tira/empuja el cable o la línea de resistencia de la máquina desde el agarre.
+     * REGLA FÍSICA CRÍTICA EN MÁQUINAS DE PALANCA CON EJE DE GIRO (row_machine, chest_press, shoulder_press, t_bar_row): la línea de resistencia ("force_line": load_point -> force_origin) NO va a lo largo de la barra metálica estructural de la máquina. La resistencia actúa PERPENDICULAR (90°) al brazo metálico de la palanca, es decir, tangente al arco de movimiento y alineada con la dirección real en la que el agarre tira hacia delante/arriba (en un remo sentado, es una línea casi horizontal o ligeramente inclinada hacia delante/arriba en la dirección de tracción de las manos, NUNCA siguiendo el poste amarillo hacia el suelo).
      * "axial_pad": carga directa sobre cojín/pelvis (hip thrust).
    - Devuelve TODAS las articulaciones visibles del patrón (tren inferior: shoulder_joint, hip_joint, knee_joint, ankle_joint; tren superior: shoulder_joint, elbow_joint, wrist_joint, hip_joint).
    - "hip_joint" es el trocánter mayor / vértice POSTERIOR donde el torso gira hacia el glúteo, NUNCA el codo ni el muslo delantero.
@@ -72,7 +73,9 @@ REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
    - Todos los ángulos estrictamente en [0, 180].
    - RDL ("romanian_deadlift"): "knee_angle" en stretch es OBLIGATORIO (105..180, nunca null si se ven muslo y espinilla). Si knee_angle <= 152° -> "primary_muscle": "Glúteo Mayor" (sinergista "Isquiosurales (Femoral)"); si > 152° -> "Isquiosurales (Femoral)" (sinergista "Glúteo Mayor"). Añade sinergistas reales (Erectores Espinales, Trapecio, Antebrazos / Agarre) sin duplicar el principal. En bloqueo erguido, marca "tension_minimal": true.
    - Hip Thrust ("hip_thrust"): "moment_arm_applicable": false, "primary_muscle": "Glúteo Mayor", evalúa "knee_angle" en peak (85–95° óptimo, <85° más Cuádriceps, >95° más Isquiosurales).
-   - Remos con apoyo de pecho: NO felicites por "torso estable". Si codos pegados (<=35°) -> "Dorsal Ancho"; si abiertos (>=42°) -> "Espalda Alta (Trapecio y Deltoides Posterior)".
+   - Remos ("row_machine", "seated_row", "t_bar_row", "cable_row", "dumbbell_row"): rellena "row_grip_profile": "close_lat" | "wide_upper_back" evaluando el agarre y la abducción real del húmero en 2. Contracción (con apoyo de pecho NO felicites por "torso estable"):
+     * Agarre cerrado/neutro o codos pegados al torso (shoulder_abduction <= 48°, tracción hacia la cadera) -> "row_grip_profile": "close_lat", "primary_muscle": "Dorsal Ancho", synergists: "Espalda Alta (Trapecio y Romboides)", "Deltoides Posterior", "Flexores del Codo (Braquial y Bíceps)" y cues de extensión de hombro (codos hacia atrás y abajo pegados al costado).
+     * Agarre abierto/prono o codos separados del torso (shoulder_abduction > 48°, tracción alta hacia el pecho) -> "row_grip_profile": "wide_upper_back", "primary_muscle": "Espalda Alta (Trapecio y Deltoides Posterior)", synergists: "Dorsal Ancho", "Flexores del Codo (Braquial y Bíceps)" y cues de abducción horizontal y retracción escapular.
    - Empujes: detecta agarre estrecho / colapso de antebrazos ("narrow_grip_detected": true) y desplaza carga hacia Tríceps.
    - Material visible: habla de "la barra", "mancuernas" o "máquina" según lo que veas en las fotos.
 
@@ -115,6 +118,7 @@ RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO EN ESTE ORDEN EXACTO DE CAMPOS:
     "peak": "Bloqueo erguido completo sin hiperextensión lumbar."
   },
   "primary_muscle": "Isquiosurales (Femoral)",
+  "row_grip_profile": null,
   "synergists": [
     { "muscle_name": "Glúteo Mayor", "effective_set_credit": 0.45, "reason": "Asiste en la extensión de cadera." },
     { "muscle_name": "Erectores Espinales", "effective_set_credit": 0.3, "reason": "Estabilizan isométricamente la columna." }
@@ -144,7 +148,7 @@ export function buildVerifyAnchorsPrompt(params: {
 }): string {
   return `Eres un auditor visual de biomecánica. Revisa los marcadores ya dibujados en A: ESTIRAMIENTO (mitad izquierda) y B: BLOQUEO (mitad derecha) sobre sus cuadrículas 0..100 independientes (ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}"):
 1. ¿Cada punto del esqueleto (S=hombro, E=codo, W=muñeca, H=cadera, K=rodilla, A=tobillo) cae exactamente sobre el centro de la articulación anatómica real (no sobre ropa flotante, el fondo, el codo en lugar de la cadera, o un disco)?
-2. ¿La línea amarilla discontinua pasa exactamente por el agarre/barra (load_point) y sigue la dirección real de la gravedad (peso libre) o del cable/palanca de la máquina (force_origin)?
+2. ¿La línea amarilla discontinua pasa exactamente por el agarre/barra (load_point) y sigue la dirección real de la gravedad (peso libre) o del cable/resistencia (force_origin)? En máquinas de palanca (remos/presses a discos), la resistencia es PERPENDICULAR (90°) al brazo metálico de la máquina (tangente al movimiento de las manos, casi horizontal en remo sentado), NUNCA siguiendo el brazo metálico hacia el eje/suelo.
 
 Coordenadas actuales A (stretch): ${params.stretchAnchorsJson}
 Coordenadas actuales B (peak): ${params.peakAnchorsJson}

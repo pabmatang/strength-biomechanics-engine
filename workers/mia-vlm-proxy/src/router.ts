@@ -61,17 +61,21 @@ export function extractJsonFromText(rawText: string): unknown {
   }
 }
 
-function stripDataUrlPrefix(b64: string): { mimeType: string; data: string } {
-  const match = b64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.*)$/s);
+export function stripDataUriPrefix(b64: string): { mimeType: string; data: string } {
+  const trimmed = (b64 || '').trim();
+  const match = trimmed.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,([\s\S]*)$/i);
   if (match) {
-    return { mimeType: match[1], data: match[2] };
+    return {
+      mimeType: match[1].toLowerCase(),
+      data: match[2].replace(/\s+/g, ''),
+    };
   }
-  return { mimeType: 'image/jpeg', data: b64 };
+  return { mimeType: 'image/jpeg', data: trimmed.replace(/\s+/g, '') };
 }
 
 function toDataUrl(b64: string): string {
-  if (b64.startsWith('data:image/')) return b64;
-  return `data:image/jpeg;base64,${b64}`;
+  const { mimeType, data } = stripDataUriPrefix(b64);
+  return `data:${mimeType};base64,${data}`;
 }
 
 async function callOpenAiCompat(
@@ -134,7 +138,10 @@ async function callGoogleAiStudio(
 
   const parts: Array<Record<string, unknown>> = [{ text: prompt }];
   for (const img of imagesBase64) {
-    const { mimeType, data } = stripDataUrlPrefix(img);
+    const { mimeType, data } = stripDataUriPrefix(img);
+    if (!data || data.length < 4) {
+      throw new Error(`Invalid input image: mime=${mimeType}, bytes=${data.length}`);
+    }
     parts.push({
       inline_data: {
         mime_type: mimeType,

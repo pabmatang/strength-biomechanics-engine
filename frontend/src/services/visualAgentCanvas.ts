@@ -603,6 +603,9 @@ export async function renderCombinedVerificationSheet(
     });
 
   const [imgA, imgB] = await Promise.all([loadImg(stretchGridB64), loadImg(peakGridB64)]);
+  if (!imgA.complete || imgA.naturalWidth <= 0 || !imgB.complete || imgB.naturalWidth <= 0) {
+    throw new Error('Imágenes de verificación incompletas o inválidas.');
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 512;
@@ -626,5 +629,9 @@ export async function renderCombinedVerificationSheet(
   ctx.lineTo(512, 512);
   ctx.stroke();
 
-  return canvas.toDataURL('image/jpeg', 0.80).split(',')[1] || '';
+  const outB64 = canvas.toDataURL('image/jpeg', 0.80).split(',')[1] || '';
+  if (outB64.length <= 5000) {
+    throw new Error(`Hoja de verificación inválida (${outB64.length} bytes).`);
+  }
+  return outB64;
 }

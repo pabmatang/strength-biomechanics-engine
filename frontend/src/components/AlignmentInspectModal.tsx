@@ -63,15 +63,19 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
 
   if (!frame) return null;
 
+  const isUpperBodyInspect =
+    /row|remo|t_bar|gironda|dorian|bench_press|incline_press|chest_press|lat_pulldown|pulldown|jal[oó]n|shoulder_press|overhead_press|bicep|tricep|curl|pushdown|dips|fondos|fly|p[aá]jaro|face_pull/i.test(
+      exerciseType || ''
+    );
   const rawOverlay = frame.joint_overlay || {};
   const imgW = frame.img_w ?? 1000;
   const imgH = frame.img_h ?? 1000;
   const baseUnit = Math.max(1, Math.min(imgW, imgH) / 500);
   const overlay: Record<string, [number, number]> = {};
   for (const [k, pt] of Object.entries(rawOverlay)) {
-    if (pt) {
-      overlay[k] = [(pt[0] / 1000) * imgW, (pt[1] / 1000) * imgH];
-    }
+    if (!pt) continue;
+    if (isUpperBodyInspect && (k === 'knee' || k === 'ankle')) continue;
+    overlay[k] = [(pt[0] / 1000) * imgW, (pt[1] / 1000) * imgH];
   }
   const arcs: AlignmentAngleArc[] = frame.angle_arcs || [];
   const badgeCls =
@@ -83,13 +87,19 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
   const badgeLabel =
     frame.status === 'risk' ? 'Riesgo' : frame.status === 'caution' ? 'Precaución' : 'Óptima';
 
-  const segments: Array<[string, string, string]> = [
-    ['shoulder', 'hip', '#F59E0B'],
-    ['hip', 'knee', '#38BDF8'],
-    ['knee', 'ankle', '#38BDF8'],
-    ['shoulder', 'elbow', '#38BDF8'],
-    ['elbow', 'wrist', '#38BDF8'],
-  ];
+  const segments: Array<[string, string, string]> = isUpperBodyInspect
+    ? [
+        ['shoulder', 'hip', '#F59E0B'],
+        ['shoulder', 'elbow', '#38BDF8'],
+        ['elbow', 'wrist', '#38BDF8'],
+      ]
+    : [
+        ['shoulder', 'hip', '#F59E0B'],
+        ['hip', 'knee', '#38BDF8'],
+        ['knee', 'ankle', '#38BDF8'],
+        ['shoulder', 'elbow', '#38BDF8'],
+        ['elbow', 'wrist', '#38BDF8'],
+      ];
 
   const anklePt = overlay.ankle;
 
@@ -217,6 +227,7 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
               {Object.entries(overlay).map(([jKey, pt]) => (
                 <circle
                   key={jKey}
+                  data-joint={jKey}
                   cx={pt[0]}
                   cy={pt[1]}
                   r={baseUnit * 3.8}

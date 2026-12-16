@@ -4,7 +4,7 @@ import {
   buildTechniqueAuditPrompt,
   buildVerifyAnchorsPrompt,
 } from './prompts';
-import { callVlmWithFallback, type RouterEnv } from './router';
+import { callVlmWithFallback, stripDataUriPrefix, type RouterEnv } from './router';
 import {
   applyClinicalRulesPostProcess,
   KeyframeSelectionSchema,
@@ -69,6 +69,7 @@ const AnalyzeTechniqueRequestSchema = z
 
 const VerifyAnchorsRequestSchema = z
   .object({
+    combinedAnnotatedBase64: z.string().min(32).optional(),
     combinedSheetBase64: z.string().min(32).optional(),
     annotatedGridBase64: z.string().min(32).optional(),
     exerciseFamily: z.string().default('general'),
@@ -77,7 +78,7 @@ const VerifyAnchorsRequestSchema = z
     peakAnchors: z.record(z.unknown()).default({}),
   })
   .transform((v) => ({
-    imageB64: v.combinedSheetBase64 || v.annotatedGridBase64 || '',
+    imageB64: v.combinedAnnotatedBase64 || v.combinedSheetBase64 || v.annotatedGridBase64 || '',
     exerciseFamily: v.exerciseFamily,
     facingDirection: v.facingDirection,
     stretchAnchors: v.stretchAnchors,
@@ -142,6 +143,11 @@ export default {
 
       if (url.pathname === '/v1/select-keyframes') {
         const reqData = SelectKeyframesRequestSchema.parse(body);
+        const cleanContact = stripDataUriPrefix(reqData.contactSheetBase64);
+        if (cleanContact.data.length < 4) {
+          console.error('[select-keyframes] Invalid image', { mime: cleanContact.mimeType, bytes: cleanContact.data.length });
+          return jsonResponse({ error: `Invalid contactSheet image: mime=${cleanContact.mimeType}, bytes=${cleanContact.data.length}` }, 400, corsHeaders);
+        }
         const prompt = buildKeyframeSelectionPrompt(
           reqData.exerciseName,
           reqData.exerciseFamily,
@@ -150,7 +156,7 @@ export default {
         const result = await callVlmWithFallback({
           env,
           prompt,
-          imagesBase64: [reqData.contactSheetBase64],
+          imagesBase64: [cleanContact.data],
           schema: KeyframeSelectionSchema,
         });
         return jsonResponse(
@@ -162,6 +168,17 @@ export default {
 
       if (url.pathname === '/v1/analyze-technique') {
         const reqData = AnalyzeTechniqueRequestSchema.parse(body);
+        const cleanStretch = stripDataUriPrefix(reqData.stretchImg);
+        const cleanPeak = stripDataUriPrefix(reqData.peakImg);
+        if (cleanStretch.data.length < 4 || cleanPeak.data.length < 4) {
+          console.error('[analyze-technique] Invalid images', {
+            stretchMime: cleanStretch.mimeType,
+            stretchBytes: cleanStretch.data.length,
+            peakMime: cleanPeak.mimeType,
+            peakBytes: cleanPeak.data.length,
+          });
+          return jsonResponse({ error: 'Invalid stretch or peak image payload' }, 400, corsHeaders);
+        }
         const prompt = buildTechniqueAuditPrompt({
           exerciseName: reqData.exerciseName,
           exerciseType: reqData.exerciseType,
@@ -173,7 +190,7 @@ export default {
         const result = await callVlmWithFallback({
           env,
           prompt,
-          imagesBase64: [reqData.stretchImg, reqData.peakImg],
+          imagesBase64: [cleanStretch.data, cleanPeak.data],
           schema: TechniqueAuditSchema,
         });
 
@@ -196,6 +213,11 @@ export default {
 
       if (url.pathname === '/v1/verify-anchors') {
         const reqData = VerifyAnchorsRequestSchema.parse(body);
+        const cleanVerify = stripDataUriPrefix(reqData.imageB64);
+        if (cleanVerify.data.length < 4) {
+          console.error('[verify-anchors] Invalid image', { mime: cleanVerify.mimeType, bytes: cleanVerify.data.length });
+          return jsonResponse({ error: `Invalid verify image: mime=${cleanVerify.mimeType}, bytes=${cleanVerify.data.length}` }, 400, corsHeaders);
+        }
         const prompt = buildVerifyAnchorsPrompt({
           exerciseFamily: reqData.exerciseFamily,
           facingDirection: reqData.facingDirection,
@@ -205,7 +227,7 @@ export default {
         const result = await callVlmWithFallback({
           env,
           prompt,
-          imagesBase64: [reqData.imageB64],
+          imagesBase64: [cleanVerify.data],
           schema: VerifyAnchorsSchema,
         });
         return jsonResponse(
