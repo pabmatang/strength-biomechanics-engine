@@ -14,6 +14,7 @@ import {
   type BiomechanicsAnalysisOptions,
   type ExerciseConfig,
   type LeverAnchorsData,
+  type PythonAgentReport,
   type SynergistMuscle,
 } from './modalBiomechanicsClient';
 import {
@@ -419,6 +420,66 @@ async function postWorkerJson<T>(
   return (await resp.json()) as T;
 }
 
+function toAgentLandmarks(frame: PoseLandmarkFrame | undefined): Record<string, { x: number; y: number; visibility: number }> {
+  if (!frame) return {};
+  const out: Record<string, { x: number; y: number; visibility: number }> = {};
+  const keys = ['shoulder', 'elbow', 'wrist', 'hip', 'knee', 'ankle'] as const;
+  for (const k of keys) {
+    const pt = frame.joints[k];
+    if (pt) {
+      out[k] = {
+        x: Number(pt.x.toFixed(4)),
+        y: Number(pt.y.toFixed(4)),
+        visibility: Number(Math.max(0, Math.min(1, pt.score)).toFixed(3)),
+      };
+    }
+  }
+  return out;
+}
+
+export async function analyzeKeyframesWithSpringBackend(params: {
+  exerciseId: string;
+  machineBrandModel?: string;
+  cameraView: 'lateral' | 'frontal' | 'diagonal';
+  stretchFrame: PoseLandmarkFrame | undefined;
+  contractionFrame: PoseLandmarkFrame | undefined;
+  repsCompleted: number;
+  targetRir?: number;
+  setNumber?: number;
+  signal?: AbortSignal;
+}): Promise<PythonAgentReport | null> {
+  const springUrl = readEnvVar('VITE_SPRING_API_URL').trim().replace(/\/+$/, '');
+  if (!springUrl) return null;
+
+  const payload = {
+    exercise_id: params.exerciseId,
+    machine_brand_model: params.machineBrandModel || null,
+    camera_view: params.cameraView,
+    keyframes: {
+      peak_stretch: { landmarks: toAgentLandmarks(params.stretchFrame) },
+      peak_contraction: { landmarks: toAgentLandmarks(params.contractionFrame) },
+    },
+    training_context: {
+      reps_completed: Math.max(0, params.repsCompleted),
+      target_rir: params.targetRir ?? null,
+      set_number: params.setNumber ?? 1,
+    },
+  };
+
+  try {
+    const resp = await fetch(`${springUrl}/api/v1/biomechanics/analyze-keyframes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: params.signal,
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as PythonAgentReport;
+  } catch {
+    return null;
+  }
+}
+
 export async function runHybridVideoAnalysis(
   videoBlob: Blob,
   config: ExerciseConfig,
@@ -778,6 +839,20 @@ export async function runHybridVideoAnalysis(
       };
     }) as unknown as BiomechanicsFrame[];
 
+    const agentCameraView: 'lateral' | 'frontal' | 'diagonal' =
+      cameraView === 'frontal' ? 'frontal' : cameraView === 'oblique' || cameraView === 'rear_oblique' ? 'diagonal' : 'lateral';
+    const pythonAgentReport = await analyzeKeyframesWithSpringBackend({
+      exerciseId: config.exerciseType,
+      machineBrandModel: config.exerciseName,
+      cameraView: agentCameraView,
+      stretchFrame: frames[stretchIdx],
+      contractionFrame: frames[peakIdx],
+      repsCompleted: kin.totalReps,
+      targetRir: kin.exactRir,
+      setNumber: 1,
+      signal: options?.signal,
+    });
+
     const totalSec = (performance.now() - tStart) / 1000;
 
     return {
@@ -884,6 +959,7 @@ export async function runHybridVideoAnalysis(
       vlm_error: vlmError,
       vlm_mode: vlmUsed ? 'keyframes_jpeg' : 'fallback',
       vlm_model_used: vlmModelUsed,
+      python_agent_report: pythonAgentReport,
       frames: compactFrames,
       timings: {
         model_load_s: 0,

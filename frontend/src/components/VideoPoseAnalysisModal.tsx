@@ -4531,6 +4531,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
             {/* VIEW 2: TÉCNICA (4 ACORDEONES COMPACTOS) */}
             {/* ============================================================== */}
             {activeView === 'technique' && (() => {
+              const agentReport = analysisData?.python_agent_report;
               const rirCurrent = Number(analysisData?.intensity_audit?.rir_estimated ?? analysisData?.intensity_metrics?.exact_rir ?? 2);
               const totalRepsCurrent = analysisData?.total_reps ?? 0;
               const validCues = (analysisData?.timeline_cues || [])
@@ -4591,6 +4592,74 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
 
               return (
               <div className="space-y-2.5">
+                {agentReport && (
+                  <div
+                    className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                      agentReport.status === 'low_confidence'
+                        ? 'bg-amber-950/35 border-amber-500/40'
+                        : 'bg-slate-900/90 border-cyan-500/30'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-cyan-300">
+                        Agente Biomecánico Python · Determinista + RAG
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border ${
+                          agentReport.status === 'low_confidence'
+                            ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                            : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        }`}
+                      >
+                        {agentReport.status === 'low_confidence' ? 'Baja Confianza' : 'Analizado'}
+                      </span>
+                    </div>
+                    {agentReport.computed_metrics?.rom_degrees != null && (
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="p-2 rounded-xl bg-slate-950/80 border border-slate-800">
+                          <span className="text-[9px] text-slate-400 block">ROM</span>
+                          <span className="text-xs font-mono font-black text-white">
+                            {Math.round(agentReport.computed_metrics.rom_degrees)}°
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-slate-950/80 border border-slate-800">
+                          <span className="text-[9px] text-slate-400 block">Estiramiento</span>
+                          <span className="text-xs font-mono font-black text-cyan-300">
+                            {agentReport.computed_metrics.stretch_primary_angle_deg != null
+                              ? `${Math.round(agentReport.computed_metrics.stretch_primary_angle_deg)}°`
+                              : '—'}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-slate-950/80 border border-slate-800">
+                          <span className="text-[9px] text-slate-400 block">Brazo Mom.</span>
+                          <span className="text-xs font-mono font-black text-amber-300">
+                            {agentReport.computed_metrics.stretch_moment_arm_norm != null
+                              ? `${agentReport.computed_metrics.stretch_moment_arm_norm.toFixed(2)}x`
+                              : '—'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    <p className="text-xs font-semibold text-white leading-snug">
+                      {agentReport.primary_correction}
+                    </p>
+                    <p className="text-[11px] text-slate-300 leading-snug">
+                      {agentReport.resistance_profile_match}
+                    </p>
+                    <p className="text-[11px] text-slate-400 leading-snug">
+                      {agentReport.hypertrophy_notes}
+                    </p>
+                    {agentReport.confidence_warnings.length > 0 && (
+                      <div className="pt-1 border-t border-slate-800/80 space-y-1">
+                        {agentReport.confidence_warnings.map((w, idx) => (
+                          <p key={idx} className="text-[10px] text-amber-300 leading-snug">
+                            ⚠ {w}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {/* ACORDEÓN 1: Alineación Clave (abierto por defecto, fotos 100% limpias) */}
                 <div className="rounded-2xl bg-slate-900/90 border border-slate-800 overflow-hidden">
                   <button
