@@ -88,10 +88,12 @@ export function projectPointOntoForceLinePx(
 export function computePixelMomentArmMetrics(params: {
   loadPoint: NormPoint1000;
   forceOrigin?: NormPoint1000 | null;
+  forceMode?: 'gravity_vertical' | 'directed_axis' | 'axial_pad';
   primaryJoint: NormPoint1000 | null;
   secondaryJoint: NormPoint1000 | null;
   exerciseFamily: string;
   tensionMinimal: boolean;
+  isStretch?: boolean;
   imgW: number;
   imgH: number;
 }): {
@@ -106,25 +108,32 @@ export function computePixelMomentArmMetrics(params: {
   const {
     loadPoint,
     forceOrigin,
+    forceMode,
     primaryJoint,
     secondaryJoint,
     exerciseFamily,
     tensionMinimal,
+    isStretch,
     imgW,
     imgH,
   } = params;
 
+  const effectiveOrigin = forceMode === 'gravity_vertical' ? null : forceOrigin;
+
   const proj1 = primaryJoint
-    ? projectPointOntoForceLinePx(primaryJoint, loadPoint, forceOrigin, imgW, imgH)
+    ? projectPointOntoForceLinePx(primaryJoint, loadPoint, effectiveOrigin, imgW, imgH)
     : null;
   const proj2 = secondaryJoint
-    ? projectPointOntoForceLinePx(secondaryJoint, loadPoint, forceOrigin, imgW, imgH)
+    ? projectPointOntoForceLinePx(secondaryJoint, loadPoint, effectiveOrigin, imgW, imgH)
     : null;
 
   const d1 = proj1?.distancePx ?? 0;
   const d2 = proj2?.distancePx ?? 0;
 
-  if (tensionMinimal) {
+  const minEffectiveArmPx = Math.max(10, imgW * 0.025);
+  const hasRealStretchArm = Boolean(isStretch && (d1 >= minEffectiveArmPx || d2 >= minEffectiveArmPx));
+
+  if (tensionMinimal && !hasRealStretchArm) {
     return {
       primaryFootNorm1000: proj1?.footNorm1000 ?? null,
       secondaryFootNorm1000: proj2?.footNorm1000 ?? null,

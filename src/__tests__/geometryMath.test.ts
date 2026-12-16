@@ -87,4 +87,23 @@ describe('geometryMath (real pixel space 9:16 & diagonal directed_axis)', () => 
     expect(res.dPrimaryPx).toBeGreaterThan(50);
     expect(res.dSecondaryPx).toBeGreaterThan(10);
   });
+
+  it('incline dumbbell press (gravity_vertical) in stretch never shows Tensión mecánica mínima when moment arm exists', () => {
+    const res = computePixelMomentArmMetrics({
+      loadPoint: { x: 480, y: 520 },
+      forceOrigin: { x: 480, y: 1000 },
+      forceMode: 'gravity_vertical',
+      primaryJoint: { x: 350, y: 420 },
+      secondaryJoint: { x: 560, y: 580 },
+      exerciseFamily: 'push',
+      tensionMinimal: true, // even if VLM erroneously flagged it
+      isStretch: true,
+      imgW,
+      imgH,
+    });
+
+    expect(res.qualitativeLabel).not.toContain('Tensión mecánica mínima');
+    expect(res.qualitativeLabel).toContain('Demanda de Hombro:');
+    expect(res.dPrimaryPx).toBeGreaterThan(50);
+  });
 });

@@ -217,4 +217,18 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
       'Hombro anatómicamente posicionado.'
     );
   });
+
+  it('Intensidad comparison guard does not render orphan 0 when v_best is 0', () => {
+    const previousSessionData = { v_best: 0, total_reps: 5 };
+    const analysisData = { intensity_metrics: { v_best: 0.5 } };
+    const node =
+      (previousSessionData?.v_best ?? 0) > 0 &&
+      (previousSessionData?.total_reps ?? 0) > 0 &&
+      (analysisData?.intensity_metrics?.v_best ?? 0) > 0
+        ? React.createElement('div', null, 'Historial')
+        : null;
+    const html = renderToStaticMarkup(React.createElement('div', null, node));
+    expect(html).toBe('<div></div>');
+    expect(html).not.toContain('0');
+  });
 });

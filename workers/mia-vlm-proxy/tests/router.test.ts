@@ -347,4 +347,37 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
       'Punto anatómicamente centrado en la articulación.'
     );
   });
+
+  it('t_bar_row sets primary_muscle=Espalda Alta and boosts Dorsal Ancho credit on neutral/semi_pronated grip vs pronated', () => {
+    const pronated = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        t_bar_grip: 'pronated',
+        angles: {
+          stretch: { elbow_angle: 162, shoulder_abduction: 62, hip_angle: null, knee_angle: null, torso_inclination: 45, narrow_grip_detected: false },
+          peak: { elbow_angle: 80, shoulder_abduction: 64, hip_angle: null, knee_angle: null, torso_inclination: 45, narrow_grip_detected: false },
+        },
+        primary_muscle: 'Dorsal Ancho',
+      }),
+      't_bar_row',
+      'Remo en T'
+    );
+    const neutral = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        t_bar_grip: 'neutral',
+        angles: {
+          stretch: { elbow_angle: 162, shoulder_abduction: 36, hip_angle: null, knee_angle: null, torso_inclination: 45, narrow_grip_detected: false },
+          peak: { elbow_angle: 78, shoulder_abduction: 38, hip_angle: null, knee_angle: null, torso_inclination: 45, narrow_grip_detected: false },
+        },
+        primary_muscle: 'Dorsal Ancho',
+      }),
+      't_bar_row',
+      'Remo en T'
+    );
+
+    expect(pronated.primary_muscle).toBe('Espalda Alta');
+    expect(neutral.primary_muscle).toBe('Espalda Alta');
+    const pronatedLat = pronated.synergists.find((s) => s.muscle_name === 'Dorsal Ancho')?.effective_set_credit ?? 0;
+    const neutralLat = neutral.synergists.find((s) => s.muscle_name === 'Dorsal Ancho')?.effective_set_credit ?? 0;
+    expect(neutralLat).toBeGreaterThan(pronatedLat);
+  });
 });

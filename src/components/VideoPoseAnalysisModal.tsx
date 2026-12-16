@@ -966,7 +966,7 @@ const SingleSnapshotCanvas: React.FC<{
 
   return (
     <div ref={containerRef} className="relative rounded-2xl overflow-hidden border border-slate-800 bg-black group flex flex-col items-center">
-      <div className="absolute top-2 left-2 right-11 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
+      <div className="absolute top-2 left-2 right-12 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none pr-1">
         <span className="px-2 py-0.5 rounded-lg bg-black/85 backdrop-blur-md border border-slate-700 text-white text-[10px] font-black shadow-lg">
           {title}
         </span>
@@ -4531,9 +4531,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                 </div>
 
                 {/* Comparativa con Sesión Anterior (solo si existe sesión previa real) */}
-                {previousSessionData?.v_best && (previousSessionData?.total_reps ?? 0) > 0 && analysisData?.intensity_metrics?.v_best && (() => {
-                  const curV = analysisData.intensity_metrics.v_best;
-                  const prevV = previousSessionData.v_best;
+                {(previousSessionData?.v_best ?? 0) > 0 && (previousSessionData?.total_reps ?? 0) > 0 && (analysisData?.intensity_metrics?.v_best ?? 0) > 0 && (() => {
+                  const curV = analysisData!.intensity_metrics!.v_best!;
+                  const prevV = previousSessionData!.v_best!;
                   const diffPct = Math.round(((curV - prevV) / prevV) * 100);
                   if (diffPct === 0) return null;
                   const isFaster = diffPct > 0;

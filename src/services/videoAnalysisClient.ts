@@ -398,7 +398,8 @@ function applyAnchorCorrections(
 
 export function computeQualitativeMomentArmLabel(
   anchors1000: LeverAnchorsData,
-  exerciseFamily: string
+  exerciseFamily: string,
+  isStretch: boolean = false
 ): {
   primaryPct: number;
   secondaryPct: number;
@@ -425,10 +426,12 @@ export function computeQualitativeMomentArmLabel(
   const metrics = computePixelMomentArmMetrics({
     loadPoint: anchors1000.load_point,
     forceOrigin: anchors1000.force_origin ?? null,
+    forceMode: anchors1000.force_mode,
     primaryJoint,
     secondaryJoint,
     exerciseFamily,
     tensionMinimal: Boolean(anchors1000.tension_minimal),
+    isStretch,
     imgW,
     imgH,
   });
@@ -509,7 +512,9 @@ function remapAnchors100ToOrig1000(
   }
 
   let forceLine: { ux: number; uy: number } | null = null;
-  if (forceOrigin && anchors100.force_mode !== 'gravity_vertical') {
+  if (anchors100.force_mode === 'gravity_vertical') {
+    forceLine = { ux: 0, uy: 1 };
+  } else if (forceOrigin) {
     const dx = loadPoint.x - forceOrigin.x;
     const dy = loadPoint.y - forceOrigin.y;
     const norm = Math.hypot(dx, dy);
@@ -527,6 +532,13 @@ function remapAnchors100ToOrig1000(
     forceLine = { ux: 0, uy: 1 };
   }
 
+  // Never mark stretch phase as minimal tension when there is a real moment arm
+  const primaryRef = isUpper ? shoulderJoint : hipJoint;
+  const hasRealStretchArm =
+    isStretch &&
+    primaryRef !== null &&
+    Math.hypot(primaryRef.x - loadPoint.x, primaryRef.y - loadPoint.y) > 25;
+
   return {
     load_point: loadPoint,
     force_mode: anchors100.force_mode ?? 'gravity_vertical',
@@ -537,7 +549,7 @@ function remapAnchors100ToOrig1000(
     ankle_joint: ankleJoint,
     elbow_joint: elbowJoint,
     wrist_joint: wristJoint,
-    tension_minimal: Boolean(anchors100.tension_minimal),
+    tension_minimal: hasRealStretchArm ? false : Boolean(anchors100.tension_minimal),
     force_line: forceLine,
     img_w: imgW,
     img_h: imgH,
@@ -1143,7 +1155,7 @@ export async function runHybridVideoAnalysis(
       : null;
 
     const stretchQual = stretchLeverAnchors
-      ? computeQualitativeMomentArmLabel(stretchLeverAnchors, exerciseFamily)
+      ? computeQualitativeMomentArmLabel(stretchLeverAnchors, exerciseFamily, true)
       : null;
     if (stretchLeverAnchors && stretchQual) {
       stretchLeverAnchors.primary_foot = stretchQual.primaryFoot;
@@ -1151,7 +1163,7 @@ export async function runHybridVideoAnalysis(
     }
 
     const peakQual = peakLeverAnchors
-      ? computeQualitativeMomentArmLabel(peakLeverAnchors, exerciseFamily)
+      ? computeQualitativeMomentArmLabel(peakLeverAnchors, exerciseFamily, false)
       : null;
     if (peakLeverAnchors && peakQual) {
       peakLeverAnchors.primary_foot = peakQual.primaryFoot;

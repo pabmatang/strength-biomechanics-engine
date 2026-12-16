@@ -174,6 +174,7 @@ export const TechniqueAuditSchema = z.object({
     }),
   primary_muscle: z.string().optional().default('Músculo objetivo'),
   row_grip_profile: z.enum(['close_lat', 'wide_upper_back']).nullable().optional().default(null),
+  t_bar_grip: z.enum(['pronated', 'neutral', 'semi_pronated']).nullable().optional().default(null),
   synergists: z.array(SynergistItemSchema).catch([]),
   cues: z.array(TechniqueCueSchema).catch([]),
   moment_arm_applicable: z.boolean().optional().default(true),
@@ -272,7 +273,8 @@ export function applyClinicalRulesPostProcess(
     (/\bdeadlift\b|peso muerto convencional/.test(ex) && !/romanian|rumano|rdl/.test(ex)) ||
     exerciseType.trim().toLowerCase() === 'deadlift';
   const isRdl = !isConventionalDeadlift && /romanian_deadlift|deadlift|peso muerto|rdl/.test(ex);
-  const isPullRow = /row|remo|t_bar|gironda|dorian|pulldown|jal[oó]n/.test(ex);
+  const isTBarRow = /t_bar|t-bar|remo en t/.test(ex);
+  const isPullRow = !isTBarRow && /row|remo|gironda|dorian|pulldown|jal[oó]n/.test(ex);
 
   let stretchAng = sanitizeAngles(parsed.angles.stretch);
   let peakAng = sanitizeAngles(parsed.angles.peak);
@@ -282,6 +284,7 @@ export function applyClinicalRulesPostProcess(
   let peakNote = parsed.clinical_notes.peak;
   let primMuscle = parsed.primary_muscle;
   let rowGripProfile = parsed.row_grip_profile ?? null;
+  let tBarGrip = parsed.t_bar_grip ?? null;
   let limReason = parsed.limiting_factor_reason;
   let syns = [...parsed.synergists];
   let momentApplicable = !isHipThrust && parsed.moment_arm_applicable;
@@ -381,6 +384,60 @@ export function applyClinicalRulesPostProcess(
         limReason = `Piernas semirrígidas (rodilla ${knBot}°): máxima elongación y demanda mecánica sobre Isquiosurales.`;
       }
     }
+  } else if (isTBarRow) {
+    primMuscle = 'Espalda Alta';
+    const abd = peakAng.shoulder_abduction ?? stretchAng.shoulder_abduction;
+    const isNeutralOrSemi =
+      tBarGrip === 'neutral' ||
+      tBarGrip === 'semi_pronated' ||
+      (tBarGrip === null &&
+        (rowGripProfile === 'close_lat' ||
+          (abd !== null && abd <= 48) ||
+          /neutr|semipron|cerrad|estrecho/i.test(parsed.visual_reasoning || '')));
+
+    if (isNeutralOrSemi) {
+      tBarGrip = tBarGrip === 'semi_pronated' ? 'semi_pronated' : 'neutral';
+      syns = [
+        {
+          muscle_name: 'Dorsal Ancho',
+          effective_set_credit: 0.5,
+          reason: 'Mayor participación en extensión de hombro gracias al agarre neutro/semiprono.',
+        },
+        {
+          muscle_name: 'Deltoides Posterior',
+          effective_set_credit: 0.35,
+          reason: 'Asiste en la tracción y estabilización posterior del hombro.',
+        },
+        {
+          muscle_name: 'Flexores del Codo (Braquial y Bíceps)',
+          effective_set_credit: 0.25,
+          reason: 'Transmiten la fuerza de tracción desde el agarre.',
+        },
+      ];
+      limReason =
+        'Remo en T con agarre neutro/semiprono: mantiene Espalda Alta como factor limitante principal e incrementa el aporte sinérgico de Dorsal Ancho.';
+    } else {
+      tBarGrip = 'pronated';
+      syns = [
+        {
+          muscle_name: 'Deltoides Posterior',
+          effective_set_credit: 0.45,
+          reason: 'Alta demanda en abducción horizontal con agarre prono.',
+        },
+        {
+          muscle_name: 'Dorsal Ancho',
+          effective_set_credit: 0.25,
+          reason: 'Aporte secundario en la fase inicial de extensión de hombro.',
+        },
+        {
+          muscle_name: 'Flexores del Codo (Braquial y Bíceps)',
+          effective_set_credit: 0.25,
+          reason: 'Transmiten la tracción desde el agarre prono.',
+        },
+      ];
+      limReason =
+        'Remo en T con agarre prono: prioriza Espalda Alta (Trapecio Medio/Inferior y Romboides) y Deltoides Posterior con aporte secundario de Dorsal Ancho.';
+    }
   } else if (isPullRow && !/pulldown|jal[oó]n/.test(ex)) {
     const abd = peakAng.shoulder_abduction ?? stretchAng.shoulder_abduction;
     const isCloseLat =
@@ -445,6 +502,7 @@ export function applyClinicalRulesPostProcess(
     },
     primary_muscle: primMuscle,
     row_grip_profile: rowGripProfile,
+    t_bar_grip: tBarGrip,
     limiting_factor_reason: sanitizeSpanishClinicalText(limReason),
     moment_arm_assessment: sanitizeSpanishClinicalText(parsed.moment_arm_assessment || ''),
     actionable_adjustments: (parsed.actionable_adjustments || []).map(sanitizeSpanishClinicalText),
