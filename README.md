@@ -130,5 +130,58 @@ npm run build
 
 ---
 
+## 🤖 Polyglot Biomechanics Agent Architecture (MediaPipe + Spring Boot 3 + FastAPI + pgvector)
+
+```mermaid
+flowchart LR
+    FE["React / Capacitor + MediaPipe Edge"] -->|"POST /api/v1/biomechanics/analyze-keyframes"| SB["Spring Boot 3 (Java 21 RestClient)"]
+    SB -->|"POST /api/v1/analyze"| PY["FastAPI Biomechanics Agent (Python 3.12)"]
+    PY --> GR["Pre-LLM Guardrails (visibility >= 0.65 & sagittal check)"]
+    GR -->|"Valid"| GEO["NumPy Deterministic Geometry (Angles, ROM, Normalized Moment Arms)"]
+    GEO -->|"Immutable computed_metrics"| AI["PydanticAI Coach Agent (Ollama / OpenAI-compat)"]
+    AI <-->|"lookup_machine_biomechanics"| PG[("PostgreSQL 16 + pgvector RAG")]
+    GR -->|"low_confidence"| OUT["BiomechanicsAnalysisResponse"]
+    AI --> OUT
+```
+
+### Local Stack (`docker compose up`)
+```bash
+docker compose up --build
+```
+
+### Reproducible `curl` Examples
+```bash
+# Health check
+curl http://localhost:8000/api/v1/health
+
+# Analyze keyframes directly against Python Biomechanics Agent
+curl -X POST http://localhost:8000/api/v1/analyze \
+  -H "Content-Type: application/json" \
+  -d '{
+    "exercise_id": "t_bar_row",
+    "machine_brand_model": "Remo en T con apoyo al pecho",
+    "camera_view": "lateral",
+    "keyframes": {
+      "peak_stretch": {
+        "landmarks": {
+          "shoulder": {"x": 0.48, "y": 0.36, "visibility": 0.95},
+          "elbow": {"x": 0.34, "y": 0.48, "visibility": 0.95},
+          "wrist": {"x": 0.24, "y": 0.50, "visibility": 0.95}
+        }
+      },
+      "peak_contraction": {
+        "landmarks": {
+          "shoulder": {"x": 0.48, "y": 0.36, "visibility": 0.95},
+          "elbow": {"x": 0.56, "y": 0.50, "visibility": 0.95},
+          "wrist": {"x": 0.40, "y": 0.50, "visibility": 0.95}
+        }
+      }
+    },
+    "training_context": {"reps_completed": 10, "target_rir": 1.0, "set_number": 3}
+  }'
+```
+
+---
+
 ## 👨‍💻 Author & Engineering Standards
 Designed and engineered by **Pablo**, specializing in High-Performance Web Applications, Offline-First Mobile Architectures, and Applied Biomechanics.
