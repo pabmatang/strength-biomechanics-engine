@@ -15,18 +15,17 @@ TAREA 1 — VALIDACIÓN DE ESCENA:
 - Marca "scene_valid": false ÚNICAMENTE si la escena está completamente vacía (banco o máquina sin persona) o no hay nadie entrenando.
 - Si los discos o la máquina tapan parcialmente las piernas pero el atleta es visible entrenando, marca "scene_valid": true.
 
-TAREA 2 — SELECCIÓN DE FOTOGRAMAS CLAVE:
-- "stretch_tile_idx" (0..11): Fotograma de MÁXIMO ESTIRAMIENTO / FONDO:
-  * RDL / Peso Muerto / Sentadilla: torso más inclinado / cadera más baja.
-  * Hip Thrust: pelvis en el punto MÁS BAJO (cerca del suelo).
-  * Empujes: agarres/barra en el punto más profundo junto al pecho.
-  * Tracciones / Remos: brazos COMPLETAMENTE EXTENDIDOS adelante.
-- "peak_tile_idx" (0..11): Fotograma de MÁXIMA CONTRACCIÓN / BLOQUEO (siempre DISTINTO de stretch_tile_idx):
-  * RDL / Sentadilla: atleta erguido de pie.
-  * Hip Thrust: pelvis en el punto MÁS ALTO con fémur horizontal.
-  * Empujes: codos extendidos arriba/adelante.
-  * Tracciones / Remos: codos atrás / agarre pegado al torso.
+TAREA 2 — SELECCIÓN DE FOTOGRAMAS CLAVE (DEFINICIÓN INEQUÍVOCA POR PATRÓN):
+- "stretch_tile_idx" (0..11): Fotograma de 1. ESTIRAMIENTO / FONDO (máxima elongación del músculo objetivo):
+  * Empujes ("bench_press", "incline_press", "chest_press", "shoulder_press", "dips", "tricep_extension"): codos MÁS FLEXIONADOS / agarre o barra más próximo al pecho o hombro.
+  * Tracciones / Remos ("row_machine", "seated_row", "t_bar_row", "cable_row", "lat_pulldown", "pull_up", "bicep_curl"): brazos MÁS EXTENDIDOS / tracción alejada.
+  * Bisagras / Piernas ("romanian_deadlift", "deadlift", "squat", "leg_press", "hip_thrust", "leg_extension", "leg_curl"): máxima flexión/elongación (torso inclinado en RDL, pelvis abajo en Hip Thrust, rodilla flexionada en sentadilla/prensa).
+- "peak_tile_idx" (0..11): Fotograma de 2. CONTRACCIÓN / BLOQUEO (siempre DISTINTO de stretch_tile_idx, máximo acortamiento):
+  * Empujes: codos MÁS EXTENDIDOS arriba/adelante.
+  * Tracciones / Remos: codos MÁS FLEXIONADOS / tirón completado pegado al torso.
+  * Bisagras / Piernas: extensión/acortamiento completo (erguido en RDL/sentadilla, pelvis arriba en Hip Thrust).
 - "camera_view": ["lateral", "oblique", "frontal", "rear_oblique"].
+- IDIOMA OBLIGATORIO: redacta "invalid_reason" y "audit" EXCLUSIVAMENTE en ESPAÑOL (prohibido el inglés).
 
 RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO:
 {
@@ -57,14 +56,15 @@ Ejercicio: "${exerciseName}" (familia: "${exerciseType}", plano: "${cameraView}"
 ${kinematicsSummary ? `Resumen cinemático: ${kinematicsSummary}` : ''}
 
 REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
+0. IDIOMA OBLIGATORIO (100% ESPAÑOL): redacta TODOS los textos ("visual_reasoning", "clinical_notes", "cues", "moment_arm_assessment", "limiting_factor_reason", "actionable_adjustments") EXCLUSIVAMENTE en ESPAÑOL. Prohibido usar frases o palabras en inglés.
 1. Rellena PRIMERO "facing_direction", "occluded_parts" y "visual_reasoning" describiendo dónde cae cada punto en la cuadrícula 0..100.
 2. SEMILLAS DE REFERENCIA (letras S, E, W, H, K, A):
    - Las letras S (hombro), E (codo), W (muñeca/mano), H (cadera), K (rodilla), A (tobillo) muestran la estimación inicial de un detector automático. Úsalas como referencia visual en la cuadrícula 0..100: si una letra cae exactamente sobre la articulación real, conserva su posición; si está desplazada por ropa ancha, discos o la máquina, recolócala en las coordenadas exactas de la anatomía real.
 3. VECTOR DE FUERZA UNIVERSAL ("force_mode", "load_point", "force_origin"):
    - "force_mode":
-     * "gravity_vertical": peso libre (RDL, sentadilla, curl, press con mancuernas/barra). "force_origin" = { "x": load_point.x, "y": 100 }.
-     * "directed_axis": poleas, remos en máquina, presses convergentes/divergentes, jalones. "load_point" = agarre/mano; "force_origin" = punto hacia el que tira/empuja el cable o la línea de resistencia de la máquina desde el agarre.
-     * REGLA FÍSICA CRÍTICA EN MÁQUINAS DE PALANCA CON EJE DE GIRO (row_machine, chest_press, shoulder_press, t_bar_row): la línea de resistencia ("force_line": load_point -> force_origin) NO va a lo largo de la barra metálica estructural de la máquina. La resistencia actúa PERPENDICULAR (90°) al brazo metálico de la palanca, es decir, tangente al arco de movimiento y alineada con la dirección real en la que el agarre tira hacia delante/arriba (en un remo sentado, es una línea casi horizontal o ligeramente inclinada hacia delante/arriba en la dirección de tracción de las manos, NUNCA siguiendo el poste amarillo hacia el suelo).
+     * Usa "gravity_vertical" SOLO cuando la carga sea PESO LIBRE (barra o mancuernas sin polea ni brazo articulado de máquina). En ese caso, "force_origin" = { "x": load_point.x, "y": 100 }.
+     * Usa "directed_axis" SIEMPRE en máquinas de palanca, convergentes/divergentes y poleas ("chest_press", "row_machine", "shoulder_press", "leg_press", "lat_pulldown", "cable_*"). Coloca "load_point" exactamente en el agarre/manos y coloca "force_origin" en la dirección REAL en la que actúa la resistencia/palanca (siguiendo el eje o trayectoria de empuje/tracción de la máquina, NUNCA una línea vertical arbitraria si la máquina empuja o tira en diagonal o arco).
+     * REGLA FÍSICA CRÍTICA EN MÁQUINAS DE PALANCA CON EJE DE GIRO (row_machine, chest_press, shoulder_press, t_bar_row): la línea de resistencia ("force_line": load_point -> force_origin) NO va a lo largo de la barra metálica estructural de la máquina. La resistencia actúa PERPENDICULAR (90°) al brazo metálico de la palanca, es decir, tangente al arco de movimiento y alineada con la dirección real en la que el agarre empuja o tira.
      * "axial_pad": carga directa sobre cojín/pelvis (hip thrust).
    - Devuelve TODAS las articulaciones visibles del patrón (tren inferior: shoulder_joint, hip_joint, knee_joint, ankle_joint; tren superior: shoulder_joint, elbow_joint, wrist_joint, hip_joint).
    - "hip_joint" es el trocánter mayor / vértice POSTERIOR donde el torso gira hacia el glúteo, NUNCA el codo ni el muslo delantero.
@@ -148,8 +148,9 @@ export function buildVerifyAnchorsPrompt(params: {
   peakAnchorsJson: string;
 }): string {
   return `Eres un auditor visual de biomecánica. Revisa los marcadores ya dibujados en A: ESTIRAMIENTO (mitad izquierda) y B: BLOQUEO (mitad derecha) sobre sus cuadrículas 0..100 independientes (ejercicio "${params.exerciseFamily}", orientación "${params.facingDirection}"):
-1. ¿Cada punto del esqueleto (S=hombro, E=codo, W=muñeca, H=cadera, K=rodilla, A=tobillo) cae exactamente sobre el centro de la articulación anatómica real (no sobre ropa flotante, el fondo, el codo en lugar de la cadera, o un disco)? En Hip Thrust, ancla hip_joint (H) exactamente en el trocánter mayor (centro lateral de la cadera/pelvis donde apoya el eje de la barra, no en el abdomen ni en el muslo) y knee_joint (K) en el centro de la rótula/articulación de la rodilla de la pierna más cercana a cámara.
-2. ¿La línea amarilla discontinua pasa exactamente por el agarre/barra (load_point) y sigue la dirección real de la gravedad (peso libre) o del cable/resistencia (force_origin)? En máquinas de palanca (remos/presses a discos), la resistencia es PERPENDICULAR (90°) al brazo metálico de la máquina (tangente al movimiento de las manos, casi horizontal en remo sentado), NUNCA siguiendo el brazo metálico hacia el eje/suelo.
+1. ¿Cada punto del esqueleto (S=hombro, E=codo, W=muñeca, H=cadera, K=rodilla, A=tobillo) cae exactamente sobre su centro anatómico real sin colapsar ni solaparse sobre otro punto (no sobre ropa flotante, el fondo, el codo en lugar de la cadera, o un disco)? En Hip Thrust, ancla hip_joint (H) exactamente en el trocánter mayor (centro lateral de la cadera/pelvis donde apoya el eje de la barra, no en el abdomen ni en el muslo) y knee_joint (K) en el centro de la rótula/articulación de la rodilla de la pierna más cercana a cámara.
+2. ¿Está "load_point" sobre las manos/agarre y la línea amarilla discontinua ("force_line") sigue la dirección REAL de resistencia de la máquina/polea (no una vertical artificial en máquinas/poleas ni el brazo metálico equivocado) o la gravedad vertical en peso libre? En máquinas de palanca (remos/presses a discos), la resistencia es PERPENDICULAR (90°) al brazo metálico de la máquina (tangente al movimiento de las manos), NUNCA siguiendo el poste metálico hacia el eje/suelo.
+3. IDIOMA: escribe "correction_note" exclusivamente en ESPAÑOL.
 
 Coordenadas actuales A (stretch): ${params.stretchAnchorsJson}
 Coordenadas actuales B (peak): ${params.peakAnchorsJson}

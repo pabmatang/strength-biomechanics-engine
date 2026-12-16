@@ -4,6 +4,7 @@ import workerHandler from '../src/index';
 import {
   applyClinicalRulesPostProcess,
   KeyframeSelectionSchema,
+  sanitizeSpanishClinicalText,
   TechniqueAuditSchema,
   VerifyAnchorsSchema,
   type TechniqueAudit,
@@ -326,5 +327,24 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     );
     expect(dl118.primary_muscle).toBe('Cuádriceps');
     expect(dl118.synergists.some((s) => s.muscle_name.includes('Glúteo'))).toBe(true);
+  });
+
+  it('sanitizeSpanishClinicalText fixes VLM typos like alcohólicamente -> anatómicamente', () => {
+    expect(sanitizeSpanishClinicalText('Codo alcohólicamente alineado.')).toBe(
+      'Codo anatómicamente alineado.'
+    );
+    expect(sanitizeSpanishClinicalText('Good humeral alignment en el press.')).toBe(
+      'Buena alineación humeral en el press.'
+    );
+
+    const parsedVerify = VerifyAnchorsSchema.parse({
+      all_accurate: false,
+      correction_note: 'Punto alcohólicamente centrado en la articulación.',
+      stretch_corrections: {},
+      peak_corrections: {},
+    });
+    expect(parsedVerify.correction_note).toBe(
+      'Punto anatómicamente centrado en la articulación.'
+    );
   });
 });

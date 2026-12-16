@@ -222,12 +222,49 @@ function overlay1000ToUnit(overlay1000: Record<string, [number, number]>): Recor
   return out;
 }
 
+export function sanitizeSpanishClinicalText(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/alcoh[oó]licamente/gi, 'anatómicamente')
+    .replace(/\bGood humeral alignment\b/gi, 'Buena alineación humeral')
+    .replace(/\bFull extension achieved\b/gi, 'Extensión completa lograda')
+    .replace(/\bGood alignment\b/gi, 'Buena alineación')
+    .replace(/\bFull lockout\b/gi, 'Bloqueo completo')
+    .trim();
+}
+
+export function enforcePushPhaseOrder<TStretch, TPeak>(params: {
+  exerciseFamily: string;
+  stretchElbowDeg: number | null | undefined;
+  peakElbowDeg: number | null | undefined;
+  stretch: TStretch;
+  peak: TPeak;
+}): { swapped: boolean; stretch: TStretch; peak: TPeak } {
+  if (
+    params.exerciseFamily !== 'push' ||
+    params.stretchElbowDeg === null ||
+    params.stretchElbowDeg === undefined ||
+    params.peakElbowDeg === null ||
+    params.peakElbowDeg === undefined
+  ) {
+    return { swapped: false, stretch: params.stretch, peak: params.peak };
+  }
+  if (params.stretchElbowDeg > params.peakElbowDeg + 10) {
+    return {
+      swapped: true,
+      stretch: params.peak as unknown as TStretch,
+      peak: params.stretch as unknown as TPeak,
+    };
+  }
+  return { swapped: false, stretch: params.stretch, peak: params.peak };
+}
+
 function syncClinicalNoteAngle(
   note: string,
   angles: Record<string, number>,
   vlmAlign: FrameAnglesEval | undefined
 ): string {
-  let synced = note;
+  let synced = sanitizeSpanishClinicalText(note);
   const pairs: Array<[number | undefined, number | null | undefined]> = [
     [angles.knee, vlmAlign?.knee_angle],
     [angles.hip, vlmAlign?.hip_angle],
@@ -882,6 +919,18 @@ export async function runHybridVideoAnalysis(
             stretchIdx = candStretch;
             peakIdx = candPeak;
           }
+        } else if (exerciseFamily === 'push' && frames[candStretch] && frames[candPeak]) {
+          const sF = frames[candStretch].joints;
+          const pF = frames[candPeak].joints;
+          const sEl = computeAngleDeg(sF.shoulder, sF.elbow, sF.wrist);
+          const pEl = computeAngleDeg(pF.shoulder, pF.elbow, pF.wrist);
+          if (sEl > pEl + 10) {
+            stretchIdx = candPeak;
+            peakIdx = candStretch;
+          } else {
+            stretchIdx = candStretch;
+            peakIdx = candPeak;
+          }
         } else {
           stretchIdx = candStretch;
           peakIdx = candPeak;
@@ -928,12 +977,12 @@ export async function runHybridVideoAnalysis(
 
     // 4. Tight Crop + 10x10 Set-of-Mark Grid Extraction
     onProgress?.('Preparando recortes de alta precisión', 78);
-    const stretchAbsSec = timestamps[stretchIdx] ?? t0;
-    const peakAbsSec = timestamps[peakIdx] ?? t0 + duration * 0.5;
-    const stretchTimeSec = Math.max(0, stretchAbsSec - t0);
-    const peakTimeSec = Math.max(0, peakAbsSec - t0);
+    let stretchAbsSec = timestamps[stretchIdx] ?? t0;
+    let peakAbsSec = timestamps[peakIdx] ?? t0 + duration * 0.5;
+    let stretchTimeSec = Math.max(0, stretchAbsSec - t0);
+    let peakTimeSec = Math.max(0, peakAbsSec - t0);
 
-    const [stretchVisual, peakVisual] = await Promise.all([
+    let [stretchVisual, peakVisual] = await Promise.all([
       extractTightCroppedGridFrame(videoUrl, stretchAbsSec, frames[stretchIdx], exerciseFamily),
       extractTightCroppedGridFrame(videoUrl, peakAbsSec, frames[peakIdx], exerciseFamily),
     ]);
@@ -1024,6 +1073,49 @@ export async function runHybridVideoAnalysis(
     }
 
     onProgress?.('Finalizando informe', 100);
+
+    // Anti-inversion guard for push exercises: elbow_stretch must be < elbow_peak
+    if (techniqueResult && stretchAnchors100 && peakAnchors100) {
+      const pushOrder = enforcePushPhaseOrder({
+        exerciseFamily,
+        stretchElbowDeg: techniqueResult.angles.stretch.elbow_angle,
+        peakElbowDeg: techniqueResult.angles.peak.elbow_angle,
+        stretch: {
+          idx: stretchIdx,
+          timeSec: stretchTimeSec,
+          visual: stretchVisual,
+          anchors: stretchAnchors100,
+          angles: techniqueResult.angles.stretch,
+          status: techniqueResult.alignment_status.stretch,
+          note: techniqueResult.clinical_notes.stretch,
+        },
+        peak: {
+          idx: peakIdx,
+          timeSec: peakTimeSec,
+          visual: peakVisual,
+          anchors: peakAnchors100,
+          angles: techniqueResult.angles.peak,
+          status: techniqueResult.alignment_status.peak,
+          note: techniqueResult.clinical_notes.peak,
+        },
+      });
+      if (pushOrder.swapped) {
+        stretchIdx = pushOrder.stretch.idx;
+        peakIdx = pushOrder.peak.idx;
+        stretchTimeSec = pushOrder.stretch.timeSec;
+        peakTimeSec = pushOrder.peak.timeSec;
+        stretchVisual = pushOrder.stretch.visual;
+        peakVisual = pushOrder.peak.visual;
+        stretchAnchors100 = pushOrder.stretch.anchors;
+        peakAnchors100 = pushOrder.peak.anchors;
+        techniqueResult = {
+          ...techniqueResult,
+          angles: { stretch: pushOrder.stretch.angles, peak: pushOrder.peak.angles },
+          alignment_status: { stretch: pushOrder.stretch.status, peak: pushOrder.peak.status },
+          clinical_notes: { stretch: pushOrder.stretch.note, peak: pushOrder.peak.note },
+        };
+      }
+    }
 
     // 6. Remap [0..100] crop anchors -> [0..1000] original clean photo coordinates
     const stretchLeverAnchors = stretchAnchors100
@@ -1302,14 +1394,15 @@ export async function runHybridVideoAnalysis(
               techniqueResult?.alignment_status.peak === 'caution'
             ? 'moderate'
             : 'low',
-        discomfort_risk_summary:
+        discomfort_risk_summary: sanitizeSpanishClinicalText(
           techniqueResult?.clinical_notes.stretch ||
-          'Alineación articular dentro de parámetros seguros.',
+            'Alineación articular dentro de parámetros seguros.'
+        ),
         checks: (techniqueResult?.cues || []).map((c) => ({
           joint: c.affected_joint || 'hip',
           status: c.type === 'critical' ? 'critical' : c.type === 'warning' ? 'warning' : 'pass',
-          observation: c.message,
-          fix: c.technical_fix,
+          observation: sanitizeSpanishClinicalText(c.message),
+          fix: sanitizeSpanishClinicalText(c.technical_fix),
         })),
       },
       stimulus_and_specificity: {
@@ -1318,13 +1411,16 @@ export async function runHybridVideoAnalysis(
           muscle_id: primaryMuscle.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
           muscle_name: primaryMuscle,
           effective_set_credit: 1,
-          reason:
+          reason: sanitizeSpanishClinicalText(
             techniqueResult?.limiting_factor_reason ||
-            techniqueResult?.moment_arm_assessment ||
-            'Análisis local de velocidad y rango de movimiento completado.',
+              techniqueResult?.moment_arm_assessment ||
+              'Análisis local de velocidad y rango de movimiento completado.'
+          ),
         },
         synergists,
-        actionable_adjustments: techniqueResult?.actionable_adjustments || [],
+        actionable_adjustments: (techniqueResult?.actionable_adjustments || []).map(
+          sanitizeSpanishClinicalText
+        ),
       },
       intensity_audit: {
         reps_completed: kin.totalReps,

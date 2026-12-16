@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AlignmentInspectModal } from '../components/AlignmentInspectModal';
 import { resolveUnifiedPrimaryMuscle } from '../components/VideoPoseAnalysisModal';
-import { mergeVerifiedVlmOverlay1000 } from '../services/videoAnalysisClient';
+import {
+  enforcePushPhaseOrder,
+  mergeVerifiedVlmOverlay1000,
+  sanitizeSpanishClinicalText,
+} from '../services/videoAnalysisClient';
 import type { AlignmentFrame, BiomechanicsAnalysisResponse, LeverAnchorsData } from '../services/modalBiomechanicsClient';
 import type { PoseLandmarkFrame } from '../services/localRepCounter';
 
@@ -193,5 +197,24 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
     expect(merged.ankle).toEqual([520, 890]);
     expect(merged.elbow).toBeUndefined();
     expect(merged.wrist).toBeUndefined();
+  });
+
+  it('enforcePushPhaseOrder swaps inverted push phases when elbow_stretch (155°) > elbow_peak (40°)', () => {
+    const res = enforcePushPhaseOrder({
+      exerciseFamily: 'push',
+      stretchElbowDeg: 155,
+      peakElbowDeg: 40,
+      stretch: { phase: 'wrong_stretch', deg: 155 },
+      peak: { phase: 'wrong_peak', deg: 40 },
+    });
+    expect(res.swapped).toBe(true);
+    expect(res.stretch.deg).toBe(40);
+    expect(res.peak.deg).toBe(155);
+  });
+
+  it('sanitizeSpanishClinicalText replaces alcohólicamente with anatómicamente on frontend', () => {
+    expect(sanitizeSpanishClinicalText('Hombro alcohólicamente posicionado.')).toBe(
+      'Hombro anatómicamente posicionado.'
+    );
   });
 });

@@ -63,4 +63,28 @@ describe('geometryMath (real pixel space 9:16 & diagonal directed_axis)', () => 
     expect(res.primaryFootNorm1000).not.toBeNull();
     expect(res.secondaryFootNorm1000).not.toBeNull();
   });
+
+  it('computes exact perpendicular pixel distance for non-vertical chest_press machine directed_axis', () => {
+    // Machine push line from (x1=200, y1=500) to (x2=800, y2=350) in 720x1280
+    const loadPoint = { x: 800, y: 350 };
+    const forceOrigin = { x: 200, y: 500 };
+    const shoulder = { x: 350, y: 320 };
+    const elbow = { x: 520, y: 490 };
+
+    const res = computePixelMomentArmMetrics({
+      loadPoint,
+      forceOrigin,
+      primaryJoint: shoulder,
+      secondaryJoint: elbow,
+      exerciseFamily: 'push',
+      tensionMinimal: false,
+      imgW,
+      imgH,
+    });
+
+    const shProj = projectPointOntoForceLinePx(shoulder, loadPoint, forceOrigin, imgW, imgH);
+    expect(res.dPrimaryPx).toBeCloseTo(shProj.distancePx, 2);
+    expect(res.dPrimaryPx).toBeGreaterThan(50);
+    expect(res.dSecondaryPx).toBeGreaterThan(10);
+  });
 });

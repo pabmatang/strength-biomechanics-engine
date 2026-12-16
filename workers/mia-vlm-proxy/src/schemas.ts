@@ -200,9 +200,24 @@ export const AnchorCorrectionsMapSchema = z
   })
   .catch({});
 
+export function sanitizeSpanishClinicalText(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/alcoh[oó]licamente/gi, 'anatómicamente')
+    .replace(/\bGood humeral alignment\b/gi, 'Buena alineación humeral')
+    .replace(/\bFull extension achieved\b/gi, 'Extensión completa lograda')
+    .replace(/\bGood alignment\b/gi, 'Buena alineación')
+    .replace(/\bFull lockout\b/gi, 'Bloqueo completo')
+    .trim();
+}
+
 export const VerifyAnchorsSchema = z.object({
   all_accurate: z.boolean().catch(true),
-  correction_note: z.string().optional().default(''),
+  correction_note: z
+    .string()
+    .optional()
+    .default('')
+    .transform((s) => sanitizeSpanishClinicalText(s)),
   stretch_corrections: AnchorCorrectionsMapSchema,
   peak_corrections: AnchorCorrectionsMapSchema,
 });
@@ -424,10 +439,20 @@ export function applyClinicalRulesPostProcess(
     moment_arm_applicable: momentApplicable,
     angles: { stretch: stretchAng, peak: peakAng },
     alignment_status: { stretch: stretchStatus, peak: peakStatus },
-    clinical_notes: { stretch: stretchNote, peak: peakNote },
+    clinical_notes: {
+      stretch: sanitizeSpanishClinicalText(stretchNote),
+      peak: sanitizeSpanishClinicalText(peakNote),
+    },
     primary_muscle: primMuscle,
     row_grip_profile: rowGripProfile,
-    limiting_factor_reason: limReason,
+    limiting_factor_reason: sanitizeSpanishClinicalText(limReason),
+    moment_arm_assessment: sanitizeSpanishClinicalText(parsed.moment_arm_assessment || ''),
+    actionable_adjustments: (parsed.actionable_adjustments || []).map(sanitizeSpanishClinicalText),
+    cues: (parsed.cues || []).map((c) => ({
+      ...c,
+      message: sanitizeSpanishClinicalText(c.message),
+      technical_fix: sanitizeSpanishClinicalText(c.technical_fix),
+    })),
     synergists: dedupeSynergists(primMuscle, syns),
     peak_anchors: peakAnchors,
   };
