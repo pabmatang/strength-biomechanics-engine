@@ -2,6 +2,7 @@ package com.mia.fitness.infrastructure.client;
 
 import com.mia.fitness.application.dto.BiomechanicsAgentRequestDto;
 import com.mia.fitness.application.dto.BiomechanicsAgentResponseDto;
+import com.mia.fitness.application.dto.BiomechanicsFeedbackRequestDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -60,6 +61,22 @@ public class BiomechanicsAgentClient {
         } catch (Exception ex) {
             log.warn("Python biomechanics-agent unavailable ({}); returning graceful fallback.", ex.getMessage());
             return fallbackResponse("Biomechanics Python agent unavailable: " + ex.getMessage());
+        }
+    }
+
+    public java.util.Map<String, Object> saveFeedback(BiomechanicsFeedbackRequestDto feedback) {
+        try {
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> res = restClient.post()
+                    .uri("/api/v1/feedback")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(feedback)
+                    .retrieve()
+                    .body(java.util.Map.class);
+            return res != null ? res : java.util.Map.of("status", "stored");
+        } catch (Exception ex) {
+            log.warn("Failed to persist biomechanics feedback ({}).", ex.getMessage());
+            return java.util.Map.of("status", "queued_offline", "message", ex.getMessage());
         }
     }
 

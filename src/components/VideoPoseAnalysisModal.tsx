@@ -80,7 +80,7 @@ import {
   IntensityAudit,
   RepComparison
 } from '../services/modalBiomechanicsClient';
-import { runHybridVideoAnalysis } from '../services/videoAnalysisClient';
+import { runHybridVideoAnalysis, submitBiomechanicsFeedback } from '../services/videoAnalysisClient';
 
 export type AnalysisView = 'intensity' | 'technique';
 
@@ -1345,6 +1345,8 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [isTranscodingMov, setIsTranscodingMov] = useState<boolean>(false);
   const [transcodeProgress, setTranscodeProgress] = useState<number>(0);
   const [transcodeStage, setTranscodeStage] = useState<string>('');
+  const [agentFeedbackNote, setAgentFeedbackNote] = useState<string>('');
+  const [agentFeedbackSaved, setAgentFeedbackSaved] = useState<boolean>(false);
   const hasAttemptedTranscodeRef = useRef<boolean>(false);
   const [analysisData, setAnalysisData] = useState<BiomechanicsAnalysisResponse | null>(null);
   const [currentFrame, setCurrentFrame] = useState<BiomechanicsFrame | null>(null);
@@ -4658,6 +4660,36 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         ))}
                       </div>
                     )}
+                    <div className="pt-2 border-t border-slate-800/80 flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={agentFeedbackNote}
+                        onChange={(e) => {
+                          setAgentFeedbackNote(e.target.value);
+                          setAgentFeedbackSaved(false);
+                        }}
+                        placeholder="Enseñar ajuste al agente (ej. agarre estrecho -> Dorsal)"
+                        className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={agentFeedbackNote.trim().length < 5}
+                        onClick={async () => {
+                          const ok = await submitBiomechanicsFeedback({
+                            exerciseId: selectedExerciseId || activeExercise.id,
+                            machineBrandModel: activeExercise.name,
+                            correctionNote: agentFeedbackNote.trim(),
+                          });
+                          if (ok) {
+                            setAgentFeedbackSaved(true);
+                            setAgentFeedbackNote('');
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 disabled:opacity-40 border border-cyan-500/40 text-[10px] font-bold text-cyan-200 transition"
+                      >
+                        {agentFeedbackSaved ? 'Guardado ✓' : 'Guardar ajuste'}
+                      </button>
+                    </div>
                   </div>
                 )}
                 {/* ACORDEÓN 1: Alineación Clave (abierto por defecto, fotos 100% limpias) */}

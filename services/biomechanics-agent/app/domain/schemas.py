@@ -65,3 +65,16 @@ class BiomechanicsAnalysisResponse(BaseModel):
     )
     hypertrophy_notes: str
     confidence_warnings: List[str] = Field(default_factory=list)
+
+
+class FeedbackRequest(BaseModel):
+    exercise_id: str = Field(..., min_length=1)
+    machine_brand_model: Optional[str] = Field(default=None)
+    correction_note: str = Field(..., min_length=5)
+    camera_view: Optional[Literal["lateral", "frontal", "diagonal"]] = None
+
+
+class FeedbackResponse(BaseModel):
+    status: str
+    stored_id: str
+    message: str

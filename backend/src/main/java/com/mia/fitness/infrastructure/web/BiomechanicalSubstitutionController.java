@@ -3,6 +3,7 @@ package com.mia.fitness.infrastructure.web;
 import com.mia.fitness.application.dto.BiomechanicalAlternativeDto;
 import com.mia.fitness.application.dto.BiomechanicsAgentRequestDto;
 import com.mia.fitness.application.dto.BiomechanicsAgentResponseDto;
+import com.mia.fitness.application.dto.BiomechanicsFeedbackRequestDto;
 import com.mia.fitness.application.dto.SubstitutionRequestDto;
 import com.mia.fitness.application.dto.TelemetryAnalysisResponseDto;
 import com.mia.fitness.application.dto.VideoTelemetryDto;
@@ -70,5 +71,14 @@ public class BiomechanicalSubstitutionController {
     ) {
         BiomechanicsAgentResponseDto analysis = biomechanicsAgentClient.analyzeKeyframes(request);
         return ResponseEntity.ok(analysis);
+    }
+
+    @PostMapping("/feedback")
+    @Operation(summary = "Guardar ajuste técnico en memoria RAG del Agente Python",
+            description = "Almacena correcciones del entrenador en pgvector para mejorar futuros análisis")
+    public ResponseEntity<java.util.Map<String, Object>> saveAgentFeedback(
+            @Valid @RequestBody BiomechanicsFeedbackRequestDto feedback
+    ) {
+        return ResponseEntity.ok(biomechanicsAgentClient.saveFeedback(feedback));
     }
 }

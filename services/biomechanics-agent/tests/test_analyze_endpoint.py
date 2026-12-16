@@ -89,3 +89,26 @@ def test_analyze_endpoint_analyzed_preserves_deterministic_metrics(monkeypatch) 
     assert body["computed_metrics"]["stretch_primary_angle_deg"] != 999.0
     assert body["computed_metrics"]["rom_degrees"] > 10.0
     assert any("diagonal" in w.lower() for w in body["confidence_warnings"])
+
+
+def test_feedback_endpoint_stores_correction(monkeypatch, tmp_path) -> None:
+    async def fake_ingest(exercise_id: str, machine_brand_model: str | None, correction_note: str) -> str:
+        assert exercise_id == "t_bar_row"
+        assert "codos" in correction_note
+        return "fb-chunk-123"
+
+    import app.api.v1.endpoints.analyze as analyze_ep
+
+    monkeypatch.setattr(analyze_ep, "ingest_coach_feedback", fake_ingest)
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/feedback",
+        json={
+            "exercise_id": "t_bar_row",
+            "machine_brand_model": "Technogym Pure Strength Row",
+            "correction_note": "Con agarre estrecho priorizar Dorsal Ancho llevando codos a la cadera.",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "stored"
+    assert resp.json()["stored_id"] == "fb-chunk-123"

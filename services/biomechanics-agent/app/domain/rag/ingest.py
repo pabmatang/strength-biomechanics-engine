@@ -129,3 +129,46 @@ async def ingest_machine_docs(machines_dir: Path = DEFAULT_MACHINES_DIR) -> int:
 
     logger.info("Ingested/updated %d machine biomechanics chunks.", upserted)
     return upserted
+
+
+async def ingest_coach_feedback(
+    exercise_id: str,
+    machine_brand_model: str | None,
+    correction_note: str,
+    machines_dir: Path = DEFAULT_MACHINES_DIR,
+) -> str:
+    """Persist trainer feedback into pgvector (with local Markdown fallback) for future RAG lookups."""
+    settings = get_settings()
+    title = f"Ajuste Entrenador — {machine_brand_model or exercise_id}"
+    body = f"{title}\n- exercise_id: {exercise_id}\n- ajuste: {correction_note.strip()}"
+    chunk_id = hashlib.sha256(body.encode("utf-8")).hexdigest()[:32]
+    c_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    try:
+        await init_vector_db()
+        emb = await generate_embedding(body, dims=settings.embedding_dimensions)
+        session_factory = get_session_factory()
+        async with session_factory() as session:
+            existing = await session.scalar(
+                select(MachineKnowledgeChunk).where(MachineKnowledgeChunk.id == chunk_id)
+            )
+            if not existing:
+                session.add(
+                    MachineKnowledgeChunk(
+                        id=chunk_id,
+                        source_file="coach_feedback",
+                        title=title,
+                        content=body,
+                        content_hash=c_hash,
+                        embedding=emb,
+                    )
+                )
+                await session.commit()
+        return chunk_id
+    except Exception as exc:
+        logger.warning("pgvector feedback store failed (%s); appending to local Markdown.", exc)
+        machines_dir.mkdir(parents=True, exist_ok=True)
+        fb_file = machines_dir / "_coach_feedback.md"
+        with fb_file.open("a", encoding="utf-8") as f:
+            f.write(f"\n## {title}\n{body}\n")
+        return chunk_id

@@ -449,7 +449,13 @@ export async function analyzeKeyframesWithSpringBackend(params: {
   signal?: AbortSignal;
 }): Promise<PythonAgentReport | null> {
   const springUrl = readEnvVar('VITE_SPRING_API_URL').trim().replace(/\/+$/, '');
-  if (!springUrl) return null;
+  const pythonUrl = readEnvVar('VITE_PYTHON_AGENT_URL').trim().replace(/\/+$/, '');
+  const endpoint = springUrl
+    ? `${springUrl}/api/v1/biomechanics/analyze-keyframes`
+    : pythonUrl
+    ? `${pythonUrl}/api/v1/analyze`
+    : '';
+  if (!endpoint) return null;
 
   const payload = {
     exercise_id: params.exerciseId,
@@ -467,7 +473,7 @@ export async function analyzeKeyframesWithSpringBackend(params: {
   };
 
   try {
-    const resp = await fetch(`${springUrl}/api/v1/biomechanics/analyze-keyframes`, {
+    const resp = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -477,6 +483,38 @@ export async function analyzeKeyframesWithSpringBackend(params: {
     return (await resp.json()) as PythonAgentReport;
   } catch {
     return null;
+  }
+}
+
+export async function submitBiomechanicsFeedback(params: {
+  exerciseId: string;
+  machineBrandModel?: string;
+  correctionNote: string;
+  cameraView?: 'lateral' | 'frontal' | 'diagonal';
+}): Promise<boolean> {
+  const springUrl = readEnvVar('VITE_SPRING_API_URL').trim().replace(/\/+$/, '');
+  const pythonUrl = readEnvVar('VITE_PYTHON_AGENT_URL').trim().replace(/\/+$/, '');
+  const endpoint = springUrl
+    ? `${springUrl}/api/v1/biomechanics/feedback`
+    : pythonUrl
+    ? `${pythonUrl}/api/v1/feedback`
+    : '';
+  if (!endpoint) return false;
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        exercise_id: params.exerciseId,
+        machine_brand_model: params.machineBrandModel || null,
+        correction_note: params.correctionNote,
+        camera_view: params.cameraView || null,
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
   }
 }
 
