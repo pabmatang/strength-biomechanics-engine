@@ -53,6 +53,9 @@ app:
   knowledge-base:
     # Set to false in tests or when you do not want the app to touch Ollama at startup.
     seed: ${SEED_KNOWLEDGE_BASE:true}
+  biomechanics-agent:
+    url: ${BIOMECHANICS_AGENT_URL:http://localhost:8000}
+    timeout-ms: ${BIOMECHANICS_AGENT_TIMEOUT_MS:15000}
 
 security:
   jwt:
