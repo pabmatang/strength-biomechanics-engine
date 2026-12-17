@@ -419,6 +419,15 @@ export function resolveExercise(exerciseId?: string | null, exerciseName?: strin
   if (combined.includes('bulgarian') || combined.includes('búlgara') || combined.includes('bulgara') || combined.includes('zancada')) {
     return ALL_EXERCISES.find(e => e.id === 'bulgarian_split_squat') || ALL_EXERCISES.find(e => e.id === 'squat') || ALL_EXERCISES[0];
   }
+  if (
+    combined.includes('patada') ||
+    combined.includes('kickback') ||
+    combined.includes('glute_kickback') ||
+    combined.includes('extensión de cadera en polea') ||
+    combined.includes('extension de cadera en polea')
+  ) {
+    return ALL_EXERCISES.find(e => e.id === 'cable_kickback') || ALL_EXERCISES[0];
+  }
   if (combined.includes('hip_thrust') || combined.includes('thrust') || combined.includes('bridge') || combined.includes('glute')) {
     if (combined.includes('mach') || combined.includes('máquina')) {
       return ALL_EXERCISES.find(e => e.id === 'machine_hip_thrust') || ALL_EXERCISES[0];
@@ -520,7 +529,7 @@ function getLeverJointLabels(exerciseType?: string, isUpperBody?: boolean) {
   
   // 1. Dominancia Tren Inferior
   const isKneeDominant = ex.includes('squat') || ex.includes('leg_press') || ex.includes('leg_extension') || ex.includes('hack') || ex.includes('prensa') || ex.includes('sentadilla') || ex.includes('quad');
-  const isHipDominant = ex.includes('deadlift') || ex.includes('hip_thrust') || ex.includes('leg_curl') || ex.includes('rdl') || ex.includes('peso_muerto') || ex.includes('isquio');
+  const isHipDominant = ex.includes('deadlift') || ex.includes('hip_thrust') || ex.includes('leg_curl') || ex.includes('rdl') || ex.includes('peso_muerto') || ex.includes('isquio') || ex.includes('kickback') || ex.includes('patada') || ex.includes('glute_kickback');
 
   if (isKneeDominant) {
     return { joint1: 'Cuádriceps/Rodilla', joint2: 'Glúteo/Cadera', primary: 'knee' };
@@ -966,13 +975,25 @@ const SingleSnapshotCanvas: React.FC<{
 
   return (
     <div ref={containerRef} className="relative rounded-2xl overflow-hidden border border-slate-800 bg-black group flex flex-col items-center">
-      <div className="absolute top-2 left-2 right-12 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none pr-1">
-        <span className="px-2 py-0.5 rounded-lg bg-black/85 backdrop-blur-md border border-slate-700 text-white text-[10px] font-black shadow-lg">
-          {title}
-        </span>
-        <span className="px-1.5 py-0.5 rounded-full bg-purple-950/80 border border-purple-800/80 text-purple-300 text-[9px] font-mono font-bold">
-          {badge}
-        </span>
+      <div className="w-full px-3 py-2 flex items-center justify-between gap-2 bg-slate-950/90 border-b border-slate-800/80">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="px-2 py-0.5 rounded-lg bg-black/85 border border-slate-700 text-white text-[10px] font-black shrink-0">
+            {title}
+          </span>
+          <span className="px-1.5 py-0.5 rounded-full bg-purple-950/80 border border-purple-800/80 text-purple-300 text-[9px] font-mono font-bold truncate">
+            {badge}
+          </span>
+        </div>
+        {!isCalibrating && (
+          <button
+            type="button"
+            onClick={() => setIsFullscreen(true)}
+            aria-label="Ampliar brazo de momento"
+            className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 transition shrink-0"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
       {isCalibrating && (
         <div className="absolute bottom-10 inset-x-2 z-10 pointer-events-none text-center">
@@ -981,7 +1002,7 @@ const SingleSnapshotCanvas: React.FC<{
           </span>
         </div>
       )}
-      <div className="w-full flex justify-center bg-black rounded-t-2xl overflow-hidden">
+      <div className="w-full flex justify-center bg-black rounded-b-2xl overflow-hidden">
         <div className="relative inline-block">
           <canvas
             ref={canvasRef}
@@ -994,16 +1015,6 @@ const SingleSnapshotCanvas: React.FC<{
             }}
             className={`block max-h-[260px] w-auto max-w-full ${isCalibrating ? 'cursor-crosshair ring-2 ring-amber-400' : 'cursor-zoom-in'}`}
           />
-          {!isCalibrating && (
-            <button
-              type="button"
-              onClick={() => setIsFullscreen(true)}
-              aria-label="Ampliar brazo de momento"
-              className="absolute top-2 right-2 z-10 p-1.5 rounded-lg bg-black/75 hover:bg-slate-900 border border-slate-700 text-slate-200 transition"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-            </button>
-          )}
           {leverAnchors && !pulleyOrigin && renderLeverSvgOverlay(leverAnchors, isUpperBody)}
         </div>
       </div>
@@ -1397,6 +1408,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [showExerciseConfigEdit, setShowExerciseConfigEdit] = useState<boolean>(false);
   const [showMachineClassifierModal, setShowMachineClassifierModal] = useState<boolean>(false);
   const [customTensionProfile, setCustomTensionProfile] = useState<string | null>(null);
+  const [selectedResistancePresetKey, setSelectedResistancePresetKey] = useState<'stretched' | 'mid' | 'shortened' | null>(null);
 
   // Zoom & Pan & Overlays
   const [zoom, setZoom] = useState<number>(1);
@@ -4546,53 +4558,6 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                     </div>
                   );
                 })()}
-
-                {/* CARD 2: Progresión de Velocidad por Repetición */}
-                <div className="p-3.5 bg-slate-900/90 rounded-2xl border border-slate-800 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs font-bold text-slate-300">
-                    <span className="flex items-center gap-1.5">
-                      <TrendingUp className="w-4 h-4 text-cyan-400" />
-                      Progresión de Velocidad Concéntrica
-                    </span>
-                    <span className="text-cyan-400 font-mono text-[11px]">
-                      {(() => {
-                        const lossVal = Math.round(intensity.velocity_loss_pct ?? 0);
-                        return `Pérdida Fatiga: ${lossVal > 0 ? `-${lossVal}%` : '0%'}`;
-                      })()}
-                    </span>
-                  </div>
-
-                  {intensity.rep_velocities && intensity.rep_velocities.length > 0 && (
-                    <div className="h-12 w-full flex items-end gap-1.5 pt-1 border-t border-slate-800">
-                      {intensity.rep_velocities.map((vel: number, idx: number) => {
-                        const maxV = intensity.max_rep_vel || 1;
-                        const barHeightPct = Math.max(20, Math.min(100, Math.round((vel / maxV) * 100)));
-                        const isLast = idx === intensity.rep_velocities.length - 1;
-                        return (
-                          <div
-                            key={idx}
-                            className="flex-1 h-full flex flex-col justify-end items-center gap-0.5 group relative"
-                            title={`Rep #${idx + 1}: ${barHeightPct}% de velocidad inicial`}
-                          >
-                            <div className="w-full flex-1 flex items-end justify-center">
-                              <div
-                                className={`w-full rounded-t transition-all duration-300 ${
-                                  isLast && Math.round(intensity.velocity_loss_pct ?? 0) >= 20
-                                    ? 'bg-gradient-to-t from-amber-600 to-amber-400 shadow-sm shadow-amber-500/30'
-                                    : 'bg-gradient-to-t from-cyan-600 to-cyan-400 shadow-sm shadow-cyan-500/20'
-                                }`}
-                                style={{ height: `${barHeightPct}%`, minHeight: '6px' }}
-                              />
-                            </div>
-                            <span className="text-[9px] font-mono font-bold text-slate-400 group-hover:text-white">
-                              #{idx + 1}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
                 </>
                 )}
 
@@ -5084,20 +5049,96 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                       {(() => {
                         const profileTargetId = catalogMachine ? catalogMachine.id : (selectedExerciseId || activeExercise.id);
                         const profileTargetName = catalogMachine ? formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName) : activeExercise.name;
+                        const presets: Array<{
+                          key: 'stretched' | 'mid' | 'shortened';
+                          shortLabel: string;
+                          curveLabel: string;
+                          pctSummary: string;
+                          weights: { stretch: number; mid: number; shortened: number };
+                          description: string;
+                        }> = [
+                          {
+                            key: 'stretched',
+                            shortLabel: 'Estiramiento',
+                            curveLabel: 'Descendente · Pico en Estiramiento',
+                            pctSummary: '55% · 30% · 15%',
+                            weights: { stretch: 0.55, mid: 0.30, shortened: 0.15 },
+                            description: 'Máxima demanda mecánica en posición elongada (inicio de la fase concéntrica).',
+                          },
+                          {
+                            key: 'mid',
+                            shortLabel: 'Punto Medio',
+                            curveLabel: 'Campana · Pico en Punto Medio',
+                            pctSummary: '25% · 50% · 25%',
+                            weights: { stretch: 0.25, mid: 0.50, shortened: 0.25 },
+                            description: 'Pico de brazo de momento en la zona intermedia del recorrido.',
+                          },
+                          {
+                            key: 'shortened',
+                            shortLabel: 'Acortamiento',
+                            curveLabel: 'Ascendente · Pico en Acortamiento',
+                            pctSummary: '15% · 30% · 55%',
+                            weights: { stretch: 0.15, mid: 0.30, shortened: 0.55 },
+                            description: 'Máxima tensión al final del recorrido en contracción máxima.',
+                          },
+                        ];
+                        const chosenPreset = selectedResistancePresetKey
+                          ? presets.find((p) => p.key === selectedResistancePresetKey) || null
+                          : null;
+                        const effWeights = chosenPreset ? chosenPreset.weights : activeProfile.curveWeights;
+                        const effPeakZone = chosenPreset ? chosenPreset.key : activeProfile.peakZone;
+                        const effLabel = chosenPreset ? chosenPreset.curveLabel : (activeProfile.curveLabel || activeProfile.peakZone);
+                        const effDescription = chosenPreset ? chosenPreset.description : activeProfile.resistanceCurveDescription;
+                        const effPct = chosenPreset
+                          ? chosenPreset.pctSummary
+                          : `${Math.round(effWeights.stretch * 100)}% · ${Math.round(effWeights.mid * 100)}% · ${Math.round(effWeights.shortened * 100)}%`;
+
                         return (
                           <div className="p-3 bg-gradient-to-br from-slate-950 to-[#121626] border border-cyan-500/30 rounded-xl space-y-2">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
                               <span className="text-[10px] uppercase font-bold tracking-wider text-cyan-400 flex items-center gap-1">
                                 <Activity className="w-3.5 h-3.5" />
-                                {catalogMachine ? `Curva Oficial: ${formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName)}` : `Perfil Biomecánico: ${activeExercise.name}`}
+                                {catalogMachine ? `Curva Oficial: ${formatMachineBrandAndModel(catalogMachine.brand, catalogMachine.modelName)}` : `Curva de Resistencia: ${activeExercise.name}`}
+                              </span>
+                              <span className="text-[10px] font-mono font-bold text-cyan-300">
+                                {effPct}
                               </span>
                             </div>
+                            <div className="flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800">
+                              {presets.map((preset) => {
+                                const isActive = effPeakZone === preset.key;
+                                return (
+                                  <button
+                                    key={preset.key}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedResistancePresetKey(preset.key);
+                                      setCustomTensionProfile(preset.curveLabel);
+                                      if (catalogMachine) {
+                                        catalogMachine.profile.curveWeights = { ...preset.weights };
+                                        catalogMachine.profile.curveLabel = preset.curveLabel;
+                                        catalogMachine.profile.peakZone = preset.key;
+                                      }
+                                    }}
+                                    className={`flex-1 py-1 px-2 rounded-lg text-[10px] font-bold transition ${
+                                      isActive
+                                        ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-500/50 shadow-sm'
+                                        : 'text-slate-400 hover:text-white border border-transparent'
+                                    }`}
+                                  >
+                                    {preset.shortLabel}
+                                  </button>
+                                );
+                              })}
+                            </div>
                             <ResistanceCurveEditor
+                              key={`${profileTargetId}-${selectedResistancePresetKey || 'default'}`}
                               targetId={profileTargetId}
                               targetName={profileTargetName}
-                              initialWeights={activeProfile.curveWeights}
-                              initialPeakZone={activeProfile.peakZone}
-                              initialLabel={activeProfile.curveLabel}
+                              initialWeights={effWeights}
+                              initialPeakZone={effPeakZone}
+                              initialLabel={effLabel}
+                              preferInitial={Boolean(selectedResistancePresetKey)}
                               height={85}
                               onWeightsChange={(newW, newLabel) => {
                                 if (newLabel) setCustomTensionProfile(newLabel);
@@ -5109,7 +5150,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                             />
                             <div className="flex items-center justify-between gap-2 text-[11px] pt-1">
                               <span className="font-bold text-cyan-300">
-                                {activeProfile.curveLabel || activeProfile.peakZone}
+                                {effLabel}
                               </span>
                               {isSuperUser && (
                                 <button
@@ -5122,7 +5163,7 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               )}
                             </div>
                             <p className="text-[10px] text-slate-400 leading-snug">
-                              {activeProfile.resistanceCurveDescription}
+                              {effDescription}
                             </p>
                           </div>
                         );

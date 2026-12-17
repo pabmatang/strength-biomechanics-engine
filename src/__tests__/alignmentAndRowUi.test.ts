@@ -2,7 +2,8 @@ import React from 'react';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AlignmentInspectModal } from '../components/AlignmentInspectModal';
-import { resolveUnifiedPrimaryMuscle } from '../components/VideoPoseAnalysisModal';
+import { ResistanceCurveEditor } from '../components/ResistanceCurveEditor';
+import { resolveExercise, resolveUnifiedPrimaryMuscle } from '../components/VideoPoseAnalysisModal';
 import {
   enforceCurlPhaseOrder,
   enforcePushPhaseOrder,
@@ -415,5 +416,97 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
       Boolean(distinctImpact.trim()) &&
       distinctImpact.trim().toLowerCase() !== limitingReason.trim().toLowerCase();
     expect(shouldRenderDistinct).toBe(true);
+  });
+
+  it('glute_kickback: auto-maps patada to cable_kickback, renders hip/knee in AlignmentInspectModal & MomentArm, updates ResistanceCurveEditor to Estiramiento, and removes Progresión de Velocidad Concéntrica', async () => {
+    const resolvedFromName = resolveExercise(null, 'Patada de glúteo en polea');
+    expect(resolvedFromName.id).toBe('cable_kickback');
+    expect(resolvedFromName.exerciseType).not.toContain('hip_thrust');
+
+    const resolvedFromId = resolveExercise('glute_kickback', 'Glute Kickback');
+    expect(resolvedFromId.id).toBe('cable_kickback');
+
+    const kickbackFrame: AlignmentFrame = {
+      id: 'peak',
+      title: '2. Contracción',
+      phase_label: '2. Contracción',
+      frame_idx: 18,
+      timestamp_sec: 2.2,
+      snapshot_b64: 'ZmFrZQ==',
+      img_w: 720,
+      img_h: 1280,
+      frame_valid: true,
+      joint_overlay: {
+        shoulder: { x: 0.58, y: 0.30 },
+        elbow: { x: 0.65, y: 0.42 },
+        wrist: { x: 0.72, y: 0.45 },
+        hip: { x: 0.45, y: 0.50 },
+        knee: { x: 0.32, y: 0.68 },
+        ankle: { x: 0.20, y: 0.75 },
+      },
+      angle_arcs: [
+        { id: 'elbow', a: 'shoulder', vertex: 'elbow', b: 'wrist', degrees: 160, color: '#38BDF8' },
+        { id: 'hip', a: 'shoulder', vertex: 'hip', b: 'knee', degrees: 168, color: '#F59E0B' },
+        { id: 'knee', a: 'hip', vertex: 'knee', b: 'ankle', degrees: 145, color: '#38BDF8' },
+      ],
+      status: 'optimal',
+      angles: { elbow: 160, shoulder_abduction: 20, hip: 168, knee: 145 },
+      clinical_note: 'Extensión de cadera limpia sin hiperextensión lumbar.',
+    };
+
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: kickbackFrame,
+        cardTitle: '2. Contracción',
+        exerciseType: 'glute_kickback',
+        cameraPlane: 'lateral',
+        onClose: () => {},
+      })
+    );
+    expect(modalHtml).toContain('Ángulo de cadera');
+    expect(modalHtml).toContain('Ángulo de rodilla');
+    expect(modalHtml).not.toContain('Ángulo de codo');
+    expect(modalHtml).not.toContain('Abducción de hombro');
+    expect(modalHtml).not.toContain('data-joint="elbow"');
+    expect(modalHtml).not.toContain('data-joint="wrist"');
+
+    const lever = computePixelMomentArmMetrics({
+      loadPoint: { x: 200, y: 750 },
+      forceOrigin: { x: 850, y: 820 },
+      forceMode: 'directed_axis',
+      primaryJoint: { x: 450, y: 500 },
+      secondaryJoint: { x: 320, y: 680 },
+      exerciseFamily: 'glute_kickback',
+      tensionMinimal: false,
+      isStretch: false,
+      imgW: 720,
+      imgH: 1280,
+    });
+    expect(lever.qualitativeLabel).toContain('Cadera / Glúteo');
+    expect(lever.qualitativeLabel).toContain('Rodilla');
+    expect(lever.qualitativeLabel).not.toContain('Hombro');
+    expect(lever.qualitativeLabel).not.toContain('Codo');
+
+    const curveHtml = renderToStaticMarkup(
+      React.createElement(ResistanceCurveEditor, {
+        targetId: 'cable_kickback',
+        targetName: 'Patada de Glúteo en Polea',
+        initialWeights: { stretch: 0.55, mid: 0.30, shortened: 0.15 },
+        initialPeakZone: 'stretched',
+        initialLabel: 'Descendente · Pico en Estiramiento',
+        preferInitial: true,
+      })
+    );
+    expect(curveHtml).toContain('55%');
+    expect(curveHtml).toContain('30%');
+    expect(curveHtml).toContain('15%');
+
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const modalSource = fs.readFileSync(
+      path.resolve(__dirname, '../components/VideoPoseAnalysisModal.tsx'),
+      'utf8'
+    );
+    expect(modalSource).not.toContain('Progresión de Velocidad Concéntrica');
   });
 });

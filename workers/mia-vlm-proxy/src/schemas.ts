@@ -307,7 +307,8 @@ export function applyClinicalRulesPostProcess(
   exerciseName: string
 ): TechniqueAudit {
   const ex = `${exerciseType} ${exerciseName}`.toLowerCase();
-  const isHipThrust = /hip_thrust|hip thrust|glute_bridge|puente/.test(ex);
+  const isGluteKickback = /glute_kickback|cable_kickback|kickback|patada|extensi[oó]n de cadera en polea/.test(ex);
+  const isHipThrust = !isGluteKickback && /hip_thrust|hip thrust|glute_bridge|puente/.test(ex);
   const isHipAbductor = /abduct|abducci[oó]n/.test(ex);
   const isBicepsCurl = (/bicep|b[ií]ceps|curl/.test(ex)) && !/leg_curl|femoral/.test(ex);
   const isTricepsIso = /tricep|tr[ií]ceps|pushdown|skull_crusher|franc[eé]s/.test(ex);
@@ -365,6 +366,16 @@ export function applyClinicalRulesPostProcess(
           { muscle_name: 'Cuádriceps', effective_set_credit: 0.2 },
         ];
       }
+    }
+  } else if (isGluteKickback) {
+    primMuscle = 'Glúteo Mayor';
+    stretchAng = { ...stretchAng, elbow_angle: null, shoulder_abduction: null };
+    peakAng = { ...peakAng, elbow_angle: null, shoulder_abduction: null };
+    if (syns.length === 0) {
+      syns = [
+        { muscle_name: 'Isquiosurales (Femoral)', effective_set_credit: 0.35 },
+        { muscle_name: 'Estabilizadores Lumbares y Core', effective_set_credit: 0.25 },
+      ];
     }
   } else if (isConventionalDeadlift) {
     peakAnchors = { ...peakAnchors, tension_minimal: true };

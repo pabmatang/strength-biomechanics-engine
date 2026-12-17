@@ -27,6 +27,7 @@ export interface ResistanceCurveEditorProps {
   onWeightsChange?: (weights: CurveWeights, label?: string) => void;
   height?: number;
   readOnly?: boolean;
+  preferInitial?: boolean;
 }
 
 const PRESETS: { label: string; weights: CurveWeights; peak: 'stretched' | 'mid' | 'shortened' | 'uniform' }[] = [
@@ -45,14 +46,15 @@ export const ResistanceCurveEditor: React.FC<ResistanceCurveEditorProps> = ({
   initialLabel,
   onWeightsChange,
   height = 95,
-  readOnly = false
+  readOnly = false,
+  preferInitial = false
 }) => {
   const [isSuperUser, setIsSuperUser] = useState(() => isSuperUserMode());
   const [copied, setCopied] = useState(false);
   const [activeDraggingNode, setActiveDraggingNode] = useState<'stretch' | 'mid' | 'shortened' | null>(null);
 
   // Check if an override already exists in localStorage
-  const existingOverride = getCurveOverride(targetId);
+  const existingOverride = preferInitial ? null : getCurveOverride(targetId);
   const [weights, setWeights] = useState<CurveWeights>(() => existingOverride?.curveWeights || initialWeights);
   const [label, setLabel] = useState<string>(() => existingOverride?.curveLabel || initialLabel || '');
   const [hasOverride, setHasOverride] = useState(() => Boolean(existingOverride));
@@ -61,7 +63,7 @@ export const ResistanceCurveEditor: React.FC<ResistanceCurveEditorProps> = ({
 
   // Sync state if targetId or initialWeights change
   useEffect(() => {
-    const ov = getCurveOverride(targetId);
+    const ov = preferInitial ? null : getCurveOverride(targetId);
     if (ov) {
       setWeights(ov.curveWeights);
       setLabel(ov.curveLabel || initialLabel || '');
@@ -71,7 +73,7 @@ export const ResistanceCurveEditor: React.FC<ResistanceCurveEditorProps> = ({
       setLabel(initialLabel || '');
       setHasOverride(false);
     }
-  }, [targetId, initialWeights, initialLabel]);
+  }, [targetId, initialWeights, initialLabel, preferInitial]);
 
   // Listen to global superuser state changes (e.g. Ctrl + Shift + A)
   useEffect(() => {

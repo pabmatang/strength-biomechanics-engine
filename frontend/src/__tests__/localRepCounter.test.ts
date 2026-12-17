@@ -142,4 +142,79 @@ describe('localRepCounter (Schmitt Trigger + Scientific VBT)', () => {
     expect(withoutCheckIn.exactRir).toBeGreaterThan(0);
     expect(withoutCheckIn.exactRpe).toBeLessThan(10.0);
   });
+
+  it('counts glute_kickback reps using active leg horizontal displacement even with static torso and arms', () => {
+    const fps = 15;
+    const frames: PoseLandmarkFrame[] = [];
+    let t = 0;
+
+    // Facing right (shoulder.x > hip.x), arms and torso completely static,
+    // left leg is stance leg (static), right leg kicks backward (-x) and returns forward (+x).
+    for (let r = 0; r < 4; r++) {
+      const nHalf = Math.round(1.0 * fps);
+      for (let i = 0; i < nHalf; i++) {
+        const p = i / nHalf; // 0 (stretch forward) -> 1 (kick back)
+        const rightAnkleX = 0.56 - 0.32 * p;
+        const rightKneeX = 0.52 - 0.22 * p;
+        frames.push({
+          timeSec: t,
+          personPresent: true,
+          lockedSide: 'left', // Intentionally locked on stance side to verify active-leg selection!
+          joints: {
+            shoulder: { x: 0.58, y: 0.30, score: 0.95 },
+            elbow: { x: 0.64, y: 0.40, score: 0.95 },
+            wrist: { x: 0.70, y: 0.42, score: 0.95 },
+            hip: { x: 0.46, y: 0.50, score: 0.95 },
+            knee: { x: 0.46, y: 0.70, score: 0.95 },
+            ankle: { x: 0.46, y: 0.90, score: 0.95 },
+          },
+          allJoints: {
+            left_shoulder: { x: 0.58, y: 0.30, score: 0.95 },
+            left_hip: { x: 0.46, y: 0.50, score: 0.95 },
+            left_knee: { x: 0.46, y: 0.70, score: 0.95 },
+            left_ankle: { x: 0.46, y: 0.90, score: 0.95 },
+            right_shoulder: { x: 0.58, y: 0.30, score: 0.95 },
+            right_hip: { x: 0.46, y: 0.50, score: 0.95 },
+            right_knee: { x: rightKneeX, y: 0.68, score: 0.95 },
+            right_ankle: { x: rightAnkleX, y: 0.78, score: 0.95 },
+          },
+        });
+        t += 1 / fps;
+      }
+      for (let i = 0; i < nHalf; i++) {
+        const p = i / nHalf; // 0 (kick back) -> 1 (stretch forward)
+        const rightAnkleX = 0.24 + 0.32 * p;
+        const rightKneeX = 0.30 + 0.22 * p;
+        frames.push({
+          timeSec: t,
+          personPresent: true,
+          lockedSide: 'left',
+          joints: {
+            shoulder: { x: 0.58, y: 0.30, score: 0.95 },
+            elbow: { x: 0.64, y: 0.40, score: 0.95 },
+            wrist: { x: 0.70, y: 0.42, score: 0.95 },
+            hip: { x: 0.46, y: 0.50, score: 0.95 },
+            knee: { x: 0.46, y: 0.70, score: 0.95 },
+            ankle: { x: 0.46, y: 0.90, score: 0.95 },
+          },
+          allJoints: {
+            left_shoulder: { x: 0.58, y: 0.30, score: 0.95 },
+            left_hip: { x: 0.46, y: 0.50, score: 0.95 },
+            left_knee: { x: 0.46, y: 0.70, score: 0.95 },
+            left_ankle: { x: 0.46, y: 0.90, score: 0.95 },
+            right_shoulder: { x: 0.58, y: 0.30, score: 0.95 },
+            right_hip: { x: 0.46, y: 0.50, score: 0.95 },
+            right_knee: { x: rightKneeX, y: 0.68, score: 0.95 },
+            right_ankle: { x: rightAnkleX, y: 0.78, score: 0.95 },
+          },
+        });
+        t += 1 / fps;
+      }
+    }
+
+    const res = computeLocalKinematicsAndVbt(frames, 'cable_kickback', 'Patada de Glúteo en Polea');
+    expect(res.family).toBe('glute_kickback');
+    expect(res.totalReps).toBe(4);
+    expect(res.repetitionsSummary[0].verdict.dominant_joint).toBe('Cadera');
+  });
 });

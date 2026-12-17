@@ -155,7 +155,13 @@ export function computePixelMomentArmMetrics(params: {
   const p1 = Math.round(ratio * 100);
   const p2 = 100 - p1;
 
-  const j1Name = isUpper ? 'Hombro' : exerciseFamily === 'squat' ? 'Rodilla' : 'Cadera';
+  const j1Name = isUpper
+    ? 'Hombro'
+    : exerciseFamily === 'squat'
+    ? 'Rodilla'
+    : exerciseFamily === 'glute_kickback'
+    ? 'Cadera / Glúteo'
+    : 'Cadera';
   const j2Name = isUpper ? 'Codo' : exerciseFamily === 'squat' ? 'Cadera' : 'Rodilla';
 
   let qualitativeLabel: string;

@@ -14,6 +14,7 @@ import {
   VerifyAnchorsSchema,
   type TechniqueAudit,
 } from '../src/schemas';
+import { buildTechniqueAuditPrompt } from '../src/prompts';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -726,5 +727,44 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
 
     expect(capturedBody?.generationConfig?.maxOutputTokens).toBe(512);
     expect(capturedBody?.generationConfig?.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
+
+  it('glute_kickback prompt requests hip/knee/ankle cable anchors without Hip Thrust 85-95° rules and clears upper-body angles', () => {
+    const prompt = buildTechniqueAuditPrompt({
+      exerciseName: 'Patada de Glúteo en Polea',
+      exerciseType: 'glute_kickback',
+      cameraView: 'lateral',
+      stretchTimeSec: 1.2,
+      peakTimeSec: 2.4,
+    });
+    expect(prompt).toContain('glute_kickback');
+    expect(prompt).toContain('hip_joint');
+    expect(prompt).toContain('knee_joint');
+    expect(prompt).toContain('load_point');
+    expect(prompt).toContain('force_origin');
+    expect(prompt).toContain('PROHIBIDO aplicar reglas de Hip Thrust');
+
+    const processed = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        angles: {
+          stretch: { elbow_angle: 165, shoulder_abduction: 20, hip_angle: 78, knee_angle: 130, torso_inclination: 35, narrow_grip_detected: false },
+          peak: { elbow_angle: 165, shoulder_abduction: 20, hip_angle: 172, knee_angle: 112, torso_inclination: 35, narrow_grip_detected: false },
+        },
+        clinical_notes: {
+          stretch: 'Buena flexión de cadera con estabilidad pélvica.',
+          peak: 'Extensión completa de cadera en línea con el cable.',
+        },
+        primary_muscle: 'Espalda Alta',
+      }),
+      'glute_kickback',
+      'Patada de Glúteo en Polea'
+    );
+
+    expect(processed.primary_muscle).toBe('Glúteo Mayor');
+    expect(processed.angles.stretch.elbow_angle).toBeNull();
+    expect(processed.angles.stretch.shoulder_abduction).toBeNull();
+    expect(processed.angles.peak.elbow_angle).toBeNull();
+    expect(processed.angles.peak.shoulder_abduction).toBeNull();
+    expect(processed.clinical_notes.peak).not.toContain('Acerca los talones');
   });
 });

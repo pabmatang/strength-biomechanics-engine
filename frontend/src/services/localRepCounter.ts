@@ -33,12 +33,14 @@ export type ExerciseFamily =
   | 'pull'
   | 'hip_hinge'
   | 'hip_thrust'
+  | 'glute_kickback'
   | 'squat'
   | 'isolation_elbow'
   | 'isolation_knee';
 
 export function resolveExerciseFamily(exerciseType: string, exerciseName: string = ''): ExerciseFamily {
   const ex = `${exerciseType} ${exerciseName}`.toLowerCase();
+  if (/glute_kickback|cable_kickback|kickback|patada|extensi[oó]n de cadera en polea/.test(ex)) return 'glute_kickback';
   if (/hip_thrust|hip thrust|glute_bridge|puente/.test(ex)) return 'hip_thrust';
   if (/romanian_deadlift|deadlift|peso muerto|rdl|back_extension|hiperextensi/.test(ex)) return 'hip_hinge';
   if (/squat|sentadilla|leg_press|prensa|hack|bulgarian|lunge|zancada/.test(ex)) return 'squat';
@@ -452,11 +454,73 @@ export function computeLocalKinematicsAndVbt(
 
   const hipYVec = frames.map((f) => f.joints.hip.y);
   const elbowAngles = frames.map((f) => computeAngleDeg(f.joints.shoulder, f.joints.elbow, f.joints.wrist));
-  const hipAngles = frames.map((f) => computeAngleDeg(f.joints.shoulder, f.joints.hip, f.joints.knee));
-  const kneeAngles = frames.map((f) => computeAngleDeg(f.joints.hip, f.joints.knee, f.joints.ankle));
+  let hipAngles = frames.map((f) => computeAngleDeg(f.joints.shoulder, f.joints.hip, f.joints.knee));
+  let kneeAngles = frames.map((f) => computeAngleDeg(f.joints.hip, f.joints.knee, f.joints.ankle));
 
   let rawSignal: number[];
-  if (family === 'hip_hinge') {
+  if (family === 'glute_kickback') {
+    const hasLeft = frames.some((f) => f.allJoints?.left_ankle && f.allJoints?.left_hip);
+    const hasRight = frames.some((f) => f.allJoints?.right_ankle && f.allJoints?.right_hip);
+    const validIdxs = frames
+      .map((f, i) => (f.personPresent ? i : -1))
+      .filter((i) => i >= 0);
+    const pool = validIdxs.length >= 2 ? validIdxs : frames.map((_, i) => i);
+
+    let activeSide: 'left' | 'right' | 'locked' = 'locked';
+    if (hasLeft && hasRight) {
+      const rangeFor = (side: 'left' | 'right') => {
+        let minDx = Infinity;
+        let maxDx = -Infinity;
+        for (const i of pool) {
+          const ak = frames[i].allJoints?.[`${side}_ankle`];
+          const hp = frames[i].allJoints?.[`${side}_hip`];
+          if (!ak || !hp) continue;
+          const dx = ak.x - hp.x;
+          if (dx < minDx) minDx = dx;
+          if (dx > maxDx) maxDx = dx;
+        }
+        return Number.isFinite(minDx) && Number.isFinite(maxDx) ? maxDx - minDx : 0;
+      };
+      activeSide = rangeFor('left') >= rangeFor('right') ? 'left' : 'right';
+    }
+
+    const getLegPt = (f: PoseLandmarkFrame, key: 'shoulder' | 'hip' | 'knee' | 'ankle') => {
+      if (activeSide !== 'locked') {
+        const pt = f.allJoints?.[`${activeSide}_${key}`];
+        if (pt) return pt;
+      }
+      return f.joints[key];
+    };
+
+    hipAngles = frames.map((f) =>
+      computeAngleDeg(getLegPt(f, 'shoulder'), getLegPt(f, 'hip'), getLegPt(f, 'knee'))
+    );
+    kneeAngles = frames.map((f) =>
+      computeAngleDeg(getLegPt(f, 'hip'), getLegPt(f, 'knee'), getLegPt(f, 'ankle'))
+    );
+
+    const dxArr = frames.map((f) => getLegPt(f, 'ankle').x - getLegPt(f, 'hip').x);
+    const torsoDxSamples = pool
+      .map((i) => getLegPt(frames[i], 'shoulder').x - getLegPt(frames[i], 'hip').x)
+      .sort((a, b) => a - b);
+    const medianTorsoDx =
+      torsoDxSamples.length > 0 ? torsoDxSamples[Math.floor(torsoDxSamples.length / 2)] : 0;
+
+    // Facing right (shoulder ahead of hip): kicking back moves ankle left (-x), so peak contraction = -(ankle.x - hip.x).
+    // Facing left (shoulder behind hip): kicking back moves ankle right (+x), so peak contraction = +(ankle.x - hip.x).
+    let sign = medianTorsoDx >= 0 ? -1 : 1;
+    if (Math.abs(medianTorsoDx) < 0.02) {
+      // Upright torso fallback: correlate with hip angle (extension = larger angle)
+      const meanDx = dxArr.reduce((s, v) => s + v, 0) / Math.max(1, dxArr.length);
+      const meanAng = hipAngles.reduce((s, v) => s + v, 0) / Math.max(1, hipAngles.length);
+      let cov = 0;
+      for (let i = 0; i < n; i++) {
+        cov += (dxArr[i] - meanDx) * (hipAngles[i] - meanAng);
+      }
+      sign = cov >= 0 ? 1 : -1;
+    }
+    rawSignal = dxArr.map((dx) => dx * sign);
+  } else if (family === 'hip_hinge') {
     const shY = frames.map((f) => f.joints.shoulder.y);
     const akY = frames.map((f) => f.joints.ankle.y);
     let minShIdx = 0;
@@ -490,6 +554,14 @@ export function computeLocalKinematicsAndVbt(
     if (elbowRes.reps.length > reps.length) {
       smoothed = elbowSmoothed;
       reps = elbowRes.reps;
+    }
+  } else if (family === 'glute_kickback' && reps.length < 2) {
+    const hipSig = hipAngles.map((deg) => deg / 180.0);
+    const hipSmoothed = smoothSignal1d(hipSig, fps, personPresent);
+    const hipRes = detectRepsSchmittTrigger(hipSmoothed, timestamps, fps, personPresent);
+    if (hipRes.reps.length > reps.length) {
+      smoothed = hipSmoothed;
+      reps = hipRes.reps;
     }
   }
 
@@ -580,9 +652,9 @@ export function computeLocalKinematicsAndVbt(
       mean_concentric_vel: repVelocitiesPct[idx],
       verdict: {
         status: 'OPTIMAL',
-        dominant_joint: family === 'hip_hinge' || family === 'hip_thrust' ? 'Cadera' : family === 'squat' || family === 'isolation_knee' ? 'Rodilla' : 'Codo',
+        dominant_joint: family === 'hip_hinge' || family === 'hip_thrust' || family === 'glute_kickback' ? 'Cadera' : family === 'squat' || family === 'isolation_knee' ? 'Rodilla' : 'Codo',
         target_alignment: true,
-        primary_torque_bias: family === 'hip_hinge' || family === 'hip_thrust' ? 'hip' : 'knee',
+        primary_torque_bias: family === 'hip_hinge' || family === 'hip_thrust' || family === 'glute_kickback' ? 'hip' : 'knee',
         inflection_knee_deg: Math.round(kneeAngles[r.valleyIdx] ?? 160),
         inflection_hip_deg: Math.round(hipAngles[r.valleyIdx] ?? 75),
         d_hip_norm: 0.7,
@@ -618,7 +690,7 @@ export function computeLocalKinematicsAndVbt(
       badge: 'Mejor Rep',
       message: `Rep #${bestIdx + 1} alcanzó la máxima velocidad concéntrica (${repVelocitiesPct[bestIdx]}%).`,
       technical_fix: 'Mantén esa intención de empuje/tracción desde el inicio.',
-      affected_joint: family === 'hip_hinge' || family === 'hip_thrust' ? 'hip' : 'elbow',
+      affected_joint: family === 'hip_hinge' || family === 'hip_thrust' || family === 'glute_kickback' ? 'hip' : 'elbow',
     },
   ];
   if (N >= 2 && worstIdx !== bestIdx) {
@@ -629,7 +701,7 @@ export function computeLocalKinematicsAndVbt(
       badge: 'Punto Más Duro',
       message: `Rep #${worstIdx + 1} registró la mayor frenada concéntrica (${repVelocitiesPct[worstIdx]}%).`,
       technical_fix: 'Sostén el bracing y la trayectoria estable en la zona crítica.',
-      affected_joint: family === 'hip_hinge' || family === 'hip_thrust' ? 'hip' : 'knee',
+      affected_joint: family === 'hip_hinge' || family === 'hip_thrust' || family === 'glute_kickback' ? 'hip' : 'knee',
     });
   }
   if (N >= 2) {

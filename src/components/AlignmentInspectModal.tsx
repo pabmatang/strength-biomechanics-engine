@@ -69,7 +69,7 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
     );
   const isLowerBodyInspect =
     !isUpperBodyInspect &&
-    /romanian_deadlift|deadlift|peso_muerto|rdl|hip_thrust|glute_bridge|squat|sentadilla|leg_press|prensa|leg_extension|leg_curl|curl_femoral|back_extension|glute|lunge|zancada|hip_abduction|standing_abductor|seated_abductor|hip_adduction|adductor|abductor/i.test(
+    /romanian_deadlift|deadlift|peso_muerto|rdl|hip_thrust|glute_bridge|squat|sentadilla|leg_press|prensa|leg_extension|leg_curl|curl_femoral|back_extension|glute|glute_kickback|cable_kickback|kickback|patada|lunge|zancada|hip_abduction|standing_abductor|seated_abductor|hip_adduction|adductor|abductor/i.test(
       exerciseType || ''
     );
   const rawOverlay = frame.joint_overlay || {};

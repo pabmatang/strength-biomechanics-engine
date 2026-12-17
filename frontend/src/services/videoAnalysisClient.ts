@@ -635,7 +635,10 @@ export function evaluateStretchAnchorGuards(params: {
 }): string[] {
   if (!params.momentArmApplicable) return [];
   const { anchors100, exerciseFamily, facingDirection, occludedParts, mpWristCrop100 } = params;
-  const isLower = exerciseFamily === 'hip_hinge' || exerciseFamily === 'squat';
+  const isLower =
+    exerciseFamily === 'hip_hinge' ||
+    exerciseFamily === 'squat' ||
+    exerciseFamily === 'glute_kickback';
   if (!isLower) return [];
 
   const failed: string[] = [];
@@ -651,6 +654,10 @@ export function evaluateStretchAnchorGuards(params: {
   // (a) Hip must be anatomically above knee (smaller Y)
   if (hp.y >= kn.y) {
     failed.push(`hip_y (${hp.y}) >= knee_y (${kn.y})`);
+  }
+
+  if (exerciseFamily === 'glute_kickback') {
+    return failed;
   }
 
   // (b) In RDL stretch, hip horizontal distance from load must exceed knee distance
