@@ -31,7 +31,38 @@ interface ProviderSpec {
   invoke: (signal: AbortSignal) => Promise<{ rawText: string; status?: number }>;
 }
 
-const REQUEST_TIMEOUT_MS = 25_000;
+const REQUEST_TIMEOUT_MS = 7_000;
+const COOLDOWN_MS = 60_000;
+const modelCooldownMap = new Map<string, number>();
+
+export function clearModelCooldownsForTests(): void {
+  modelCooldownMap.clear();
+}
+
+function isModelInCooldown(key: string, now: number = Date.now()): boolean {
+  const until = modelCooldownMap.get(key);
+  if (!until) return false;
+  if (now >= until) {
+    modelCooldownMap.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markModelCooldown(key: string, err: unknown, now: number = Date.now()): void {
+  const status = (err as { status?: number })?.status;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (
+    status === 429 ||
+    status === 503 ||
+    status === 404 ||
+    msg.includes('HTTP 429') ||
+    msg.includes('HTTP 503') ||
+    msg.includes('HTTP 404')
+  ) {
+    modelCooldownMap.set(key, now + COOLDOWN_MS);
+  }
+}
 
 export function extractJsonFromText(rawText: string): unknown {
   const trimmed = (rawText || '').trim();
@@ -272,7 +303,7 @@ export async function callVlmWithFallback<T>(options: {
     const rawModels =
       role === 'auditor'
         ? env.AUDITOR_GEMINI_MODELS ||
-          'gemini-3-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite'
+          'gemini-3.6-flash,gemini-3.1-flash-lite,gemini-3.5-flash-lite'
         : env.FAST_GEMINI_MODELS ||
           env.GEMINI_MODELS ||
           'gemini-3.5-flash-lite,gemini-3.1-flash-lite';
@@ -282,7 +313,7 @@ export async function callVlmWithFallback<T>(options: {
       .filter((m) => m.length > 0 && !m.includes('-image'));
     const safetyTail =
       role === 'auditor'
-        ? ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+        ? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite']
         : ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
     const geminiChain = Array.from(new Set([...parsedModels, ...safetyTail]));
 
@@ -336,6 +367,11 @@ export async function callVlmWithFallback<T>(options: {
   }
 
   for (const step of chain) {
+    const cooldownKey = `${step.provider}/${step.model}`;
+    if (isModelInCooldown(cooldownKey)) {
+      fallbackChainErrors.push(`${cooldownKey}: skipped (60s cooldown)`);
+      continue;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error('VLM request timeout')), timeoutMs);
     try {
@@ -350,8 +386,9 @@ export async function callVlmWithFallback<T>(options: {
         fallbackChainErrors,
       };
     } catch (err) {
+      markModelCooldown(cooldownKey, err);
       const msg = err instanceof Error ? err.message : String(err);
-      fallbackChainErrors.push(`${step.provider}/${step.model}: ${msg}`);
+      fallbackChainErrors.push(`${cooldownKey}: ${msg}`);
       if (!shouldCascadeError(err)) {
         throw err;
       }

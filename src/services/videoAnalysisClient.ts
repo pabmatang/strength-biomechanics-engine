@@ -23,7 +23,7 @@ import {
   resolveExerciseFamily,
   type PoseLandmarkFrame,
 } from './localRepCounter';
-import { runLocalPoseExtraction } from './localPoseEngine';
+import { detectPersonInImageBase64, runLocalPoseExtraction } from './localPoseEngine';
 import {
   buildContactSheet,
   extractTightCroppedGridFrame,
@@ -1106,7 +1106,8 @@ export async function runHybridVideoAnalysis(
       timestamps,
       kin.repetitionsSummary,
       exerciseFamily,
-      poseOutput.hasPrimaryPerson
+      poseOutput.hasPrimaryPerson,
+      poseOutput.capturedFrames
     );
 
     const primaryPersonCount = (poseOutput.hasPrimaryPerson || frames.map((f) => f.personPresent)).filter(
@@ -1275,17 +1276,88 @@ export async function runHybridVideoAnalysis(
     let peakTimeSec = Math.max(0, peakAbsSec - t0);
 
     let [stretchVisual, peakVisual] = await Promise.all([
-      extractTightCroppedGridFrame(videoUrl, stretchAbsSec, frames[stretchIdx], exerciseFamily),
-      extractTightCroppedGridFrame(videoUrl, peakAbsSec, frames[peakIdx], exerciseFamily),
+      extractTightCroppedGridFrame(
+        videoUrl,
+        stretchAbsSec,
+        frames[stretchIdx],
+        exerciseFamily,
+        poseOutput.capturedFrames
+      ),
+      extractTightCroppedGridFrame(
+        videoUrl,
+        peakAbsSec,
+        frames[peakIdx],
+        exerciseFamily,
+        poseOutput.capturedFrames
+      ),
     ]);
+
+    // Final-JPEG ObjectDetector barrier (2 inferences, <40ms) on the exact images sent to VLM & UI
+    let [stretchPersonDetected, peakPersonDetected] = await Promise.all([
+      detectPersonInImageBase64(stretchVisual.cleanHdBase64, 0.22),
+      detectPersonInImageBase64(peakVisual.cleanHdBase64, 0.22),
+    ]);
+
+    if (!stretchPersonDetected && poseOutput.capturedFrames && poseOutput.capturedFrames.length > 0) {
+      const altIdx = findNearestReliableFrameIdx(
+        frames,
+        defaultStretchIdx !== stretchIdx ? defaultStretchIdx : Math.min(frames.length - 1, stretchIdx + 2),
+        isUpperBody,
+        frames.length
+      );
+      if (altIdx !== stretchIdx && isFrameSubjectReliable(frames[altIdx], isUpperBody)) {
+        const candVisual = await extractTightCroppedGridFrame(
+          videoUrl,
+          timestamps[altIdx] ?? stretchAbsSec,
+          frames[altIdx],
+          exerciseFamily,
+          poseOutput.capturedFrames
+        );
+        const ok = await detectPersonInImageBase64(candVisual.cleanHdBase64, 0.22);
+        if (ok) {
+          stretchIdx = altIdx;
+          stretchAbsSec = timestamps[stretchIdx] ?? t0;
+          stretchTimeSec = Math.max(0, stretchAbsSec - t0);
+          stretchVisual = candVisual;
+          stretchPersonDetected = true;
+        }
+      }
+    }
+    if (!peakPersonDetected && poseOutput.capturedFrames && poseOutput.capturedFrames.length > 0) {
+      const altIdx = findNearestReliableFrameIdx(
+        frames,
+        defaultPeakIdx !== peakIdx ? defaultPeakIdx : Math.max(0, peakIdx - 2),
+        isUpperBody,
+        frames.length
+      );
+      if (altIdx !== peakIdx && isFrameSubjectReliable(frames[altIdx], isUpperBody)) {
+        const candVisual = await extractTightCroppedGridFrame(
+          videoUrl,
+          timestamps[altIdx] ?? peakAbsSec,
+          frames[altIdx],
+          exerciseFamily,
+          poseOutput.capturedFrames
+        );
+        const ok = await detectPersonInImageBase64(candVisual.cleanHdBase64, 0.22);
+        if (ok) {
+          peakIdx = altIdx;
+          peakAbsSec = timestamps[peakIdx] ?? t0 + duration * 0.5;
+          peakTimeSec = Math.max(0, peakAbsSec - t0);
+          peakVisual = candVisual;
+          peakPersonDetected = true;
+        }
+      }
+    }
 
     // 5. POST /v1/analyze-technique + 1-shot frame re-selection if VLM rejects frame + Verify Anchors
     let stretchAnchors100: FrameAnchors100 | null = null;
     let peakAnchors100: FrameAnchors100 | null = null;
-    let verifyStretchValid = true;
-    let verifyPeakValid = true;
+    let verifyStretchValid = stretchPersonDetected;
+    let verifyPeakValid = peakPersonDetected;
+    let stretchLiteralScene: string | null = null;
+    let peakLiteralScene: string | null = null;
 
-    if (workerUrl && !vlmError) {
+    if (workerUrl && !vlmError && (stretchPersonDetected || peakPersonDetected)) {
       try {
         onProgress?.('Analizando técnica y palancas (IA)', 86);
         let techResp = await postWorkerJson<TechniqueAuditApiResponse>(
@@ -1495,8 +1567,10 @@ export async function runHybridVideoAnalysis(
           }
 
           vlmVerifyMs = verifyResp.latencyMs;
-          verifyStretchValid = vStatus.stretchOk;
-          verifyPeakValid = vStatus.peakOk;
+          verifyStretchValid = stretchPersonDetected && vStatus.stretchOk;
+          verifyPeakValid = peakPersonDetected && vStatus.peakOk;
+          stretchLiteralScene = verifyResp.data.stretch_literal_scene || null;
+          peakLiteralScene = verifyResp.data.peak_literal_scene || null;
           if (verifyResp.audit?.worker_version) {
             (techniqueResult as any).__worker_version = verifyResp.audit.worker_version;
           }
@@ -1891,12 +1965,21 @@ export async function runHybridVideoAnalysis(
       worker_version: workerVersion,
       equipment_type: equipmentType,
       moment_arm_2d_applicable: momentArmApplicable,
+      stretch_person_detected: stretchPersonDetected,
+      peak_person_detected: peakPersonDetected,
+      stretch_timestamp_sec: Number(stretchTimeSec.toFixed(2)),
+      peak_timestamp_sec: Number(peakTimeSec.toFixed(2)),
+      stretch_literal_scene: stretchLiteralScene,
+      peak_literal_scene: peakLiteralScene,
       provider_used: providerUsed,
       model_used: modelUsed,
       agent_self_corrected: agentSelfCorrected,
       agent_correction_note: agentCorrectionNote,
       fallback_errors: fallbackErrors,
     });
+    if (poseOutput.capturedFrames) {
+      poseOutput.capturedFrames.length = 0;
+    }
     console.info('[MIA Timings]', {
       local_pose_s: Number((poseOutput.poseLatencyMs / 1000).toFixed(2)),
       vlm_select_s: Number((vlmSelectMs / 1000).toFixed(2)),

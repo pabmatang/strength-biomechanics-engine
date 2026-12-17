@@ -3,11 +3,13 @@ import type { PoseLandmarkFrame } from '../services/localRepCounter';
 
 const {
   mockRunLocalPoseExtraction,
+  mockDetectPersonInImage,
   mockBuildContactSheet,
   mockExtractTightGrid,
   mockRenderCombinedSheet,
 } = vi.hoisted(() => ({
   mockRunLocalPoseExtraction: vi.fn(),
+  mockDetectPersonInImage: vi.fn(async () => true),
   mockBuildContactSheet: vi.fn(),
   mockExtractTightGrid: vi.fn(),
   mockRenderCombinedSheet: vi.fn(),
@@ -15,6 +17,7 @@ const {
 
 vi.mock('../services/localPoseEngine', () => ({
   runLocalPoseExtraction: mockRunLocalPoseExtraction,
+  detectPersonInImageBase64: mockDetectPersonInImage,
 }));
 
 vi.mock('../services/visualAgentCanvas', async () => {
@@ -925,5 +928,140 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     expect(stretchFrame?.angle_arcs).toEqual([]);
     expect(res.moment_arm_applicable).toBe(false); // oblique free_weight hides 2D lever
     expect(res.equipment_type).toBe('free_weight');
+  });
+
+  it('final-JPEG ObjectDetector barrier replaces empty stretch JPEG from buffer before calling /v1/analyze-technique', async () => {
+    vi.stubEnv('VITE_ANALYSIS_ENGINE', 'edge_vlm');
+    vi.stubEnv('VITE_VLM_WORKER_URL', 'https://mia-vlm.example.workers.dev');
+
+    const frames = buildRdlFrames(45);
+    const capturedFrames = frames.map((f, idx) => ({
+      frameIdx: idx,
+      timestampSec: f.timeSec,
+      jpegBase64: idx === 15 ? 'EMPTY_JPEG' : 'VALID_PERSON_JPEG',
+      width: 480,
+      height: 720,
+    }));
+
+    mockRunLocalPoseExtraction.mockResolvedValue({
+      frames,
+      hasPrimaryPerson: new Array(45).fill(true),
+      capturedFrames,
+      lockedSide: 'right',
+      delegateUsed: 'GPU',
+      decoderMode: 'webcodecs_8fps',
+      poseLatencyMs: 180,
+    });
+    mockBuildContactSheet.mockResolvedValue({
+      contactSheetBase64: 'ZmFrZV9zaGVldA==',
+      tileFrameIndices: [0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44],
+      tileTimestampsSec: [0, 0.27, 0.53, 0.8, 1.07, 1.33, 1.6, 1.87, 2.13, 2.4, 2.67, 2.93],
+    });
+    mockExtractTightGrid.mockImplementation(async (_url: string, absSec: number) => {
+      const isInitialBad = Math.abs(absSec - frames[15].timeSec) < 0.05;
+      return {
+        cleanHdBase64: isInitialBad ? 'EMPTY_JPEG' : 'VALID_PERSON_JPEG',
+        gridBase64: isInitialBad ? 'EMPTY_GRID' : 'VALID_PERSON_GRID',
+        cropRect: { x: 0, y: 0, w: 1, h: 1 },
+        mpWristCrop100: null,
+        imgW: 480,
+        imgH: 720,
+      };
+    });
+    mockDetectPersonInImage.mockImplementation(async (b64: string) => b64 !== 'EMPTY_JPEG');
+    mockRenderCombinedSheet.mockResolvedValue('ZmFrZV9jb21iaW5lZA==');
+
+    let sentStretchGrid = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/v1/select-keyframes')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                scene_valid: true,
+                stretch_tile_idx: 4, // frame 16 (let's make tile 4 -> 15 via default or check)
+                peak_tile_idx: 6,
+                camera_view: 'lateral',
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 200,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/v1/analyze-technique')) {
+          const body = JSON.parse(String(init?.body || '{}'));
+          sentStretchGrid = body.stretchGridBase64;
+          return new Response(
+            JSON.stringify({
+              data: {
+                facing_direction: 'left',
+                occluded_parts: [],
+                stretch_frame_valid: true,
+                peak_frame_valid: true,
+                phase_order_valid: true,
+                visual_reasoning: 'Atleta visible.',
+                stretch_anchors: { load_point: { x: 42, y: 66 }, hip_joint: { x: 70, y: 46 }, knee_joint: { x: 50, y: 70 } },
+                peak_anchors: { load_point: { x: 49, y: 54 }, hip_joint: { x: 51, y: 48 }, knee_joint: { x: 50, y: 70 }, tension_minimal: true },
+                angles: { stretch: { hip_angle: 75, knee_angle: 150 }, peak: { hip_angle: 175, knee_angle: 175 } },
+                alignment_status: { stretch: 'optimal', peak: 'optimal' },
+                clinical_notes: { stretch: 'OK', peak: 'OK' },
+                primary_muscle: 'Glúteo Mayor',
+                synergists: [],
+                cues: [],
+                moment_arm_applicable: true,
+              },
+              providerUsed: 'google_ai_studio',
+              modelUsed: 'gemini-3.5-flash-lite',
+              latencyMs: 250,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            audit: { worker_version: 'v3-camino-a-auditor' },
+            data: {
+              stretch_literal_scene: 'Atleta realizando RDL.',
+              peak_literal_scene: 'Atleta erguido.',
+              under_stretch_markers: 'Cadera y rodilla reales.',
+              under_peak_markers: 'Hombro y cadera reales.',
+              athlete_clearly_performing_stretch: true,
+              athlete_clearly_performing_peak: true,
+              phases_distinct_and_correct: true,
+              joints_on_real_anatomy: true,
+              all_accurate: true,
+              correction_note: '',
+              stretch_corrections: {},
+              peak_corrections: {},
+            },
+            providerUsed: 'google_ai_studio',
+            modelUsed: 'gemini-3.6-flash',
+            latencyMs: 200,
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const res = await runHybridVideoAnalysis(
+      new Blob(['fake'], { type: 'video/mp4' }),
+      {
+        exerciseType: 'romanian_deadlift',
+        exerciseName: 'Peso Muerto Rumano',
+        targetMuscle: 'Glúteo Mayor',
+        loadType: 'free_weight',
+      },
+      'test-barrier-jpeg',
+      { range: { startTime: 0, endTime: 3 }, videoUrl: 'blob:fake-barrier' }
+    );
+
+    expect(sentStretchGrid).toBe('VALID_PERSON_GRID');
+    expect(res.alignment_frames?.[0]?.snapshot_b64).toBe('VALID_PERSON_JPEG');
+    // Reset mockDetectPersonInImage back to true for any subsequent tests
+    mockDetectPersonInImage.mockImplementation(async () => true);
   });
 });

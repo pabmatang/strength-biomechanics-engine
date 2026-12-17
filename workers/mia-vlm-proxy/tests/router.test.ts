@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callVlmWithFallback, stripDataUriPrefix, type RouterEnv } from '../src/router';
+import {
+  callVlmWithFallback,
+  clearModelCooldownsForTests,
+  stripDataUriPrefix,
+  type RouterEnv,
+} from '../src/router';
 import workerHandler from '../src/index';
 import {
   applyClinicalRulesPostProcess,
@@ -12,6 +17,7 @@ import {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  clearModelCooldownsForTests();
 });
 
 describe('VLM multi-provider cascade router', () => {
@@ -574,5 +580,75 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(json.modelUsed).toBe('gemini-3.5-flash-lite');
     expect(json.data.stretch_literal_scene).toContain('Banco vacío');
     expect(json.data.athlete_clearly_performing_stretch).toBe(false);
+  });
+
+  it('fail-fast with 0 retries on 503/429 and 60s cooldown skips cooled-down model on next call', async () => {
+    const calledModels: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledModels.push(url);
+      if (url.includes('gemini-3.6-flash')) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      stretch_literal_scene: 'Atleta entrenando.',
+                      peak_literal_scene: 'Atleta entrenando.',
+                      under_stretch_markers: 'Hombro real.',
+                      under_peak_markers: 'Hombro real.',
+                      athlete_clearly_performing_stretch: true,
+                      athlete_clearly_performing_peak: true,
+                      phases_distinct_and_correct: true,
+                      joints_on_real_anatomy: true,
+                      all_accurate: true,
+                      correction_note: '',
+                      stretch_corrections: {},
+                      peak_corrections: {},
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const env: RouterEnv = {
+      GEMINI_API_KEY: 'test-gemini',
+      AUDITOR_GEMINI_MODELS: 'gemini-3.6-flash,gemini-3.1-flash-lite,gemini-3.5-flash-lite',
+    };
+
+    // Call 1: 3.6-flash fails with 503 once (0 retries) -> falls back to 3.1-flash-lite
+    const res1 = await callVlmWithFallback({
+      env,
+      prompt: 'Audit',
+      imagesBase64: ['A'.repeat(64)],
+      schema: VerifyAnchorsSchema,
+      role: 'auditor',
+    });
+    expect(res1.modelUsed).toBe('gemini-3.1-flash-lite');
+    expect(calledModels.filter((u) => u.includes('gemini-3.6-flash'))).toHaveLength(1);
+
+    // Call 2: 3.6-flash is in 60s cooldown -> skipped immediately without fetch!
+    calledModels.length = 0;
+    const res2 = await callVlmWithFallback({
+      env,
+      prompt: 'Audit 2',
+      imagesBase64: ['A'.repeat(64)],
+      schema: VerifyAnchorsSchema,
+      role: 'auditor',
+    });
+    expect(res2.modelUsed).toBe('gemini-3.1-flash-lite');
+    expect(calledModels.some((u) => u.includes('gemini-3.6-flash'))).toBe(false);
+    expect(res2.fallbackChainErrors.some((e) => e.includes('60s cooldown'))).toBe(true);
   });
 });

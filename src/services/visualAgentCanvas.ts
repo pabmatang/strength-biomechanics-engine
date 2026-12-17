@@ -7,9 +7,12 @@
  */
 
 import type { PoseLandmarkFrame } from './localRepCounter';
+import type { CapturedVideoFrame } from './localPoseEngine';
 import {
   computeLocalSamplingIndices,
   extractContactSheet4x3,
+  extractContactSheet4x3FromBuffer,
+  lookupCapturedFrameForTimestamp,
   type ContactSheetResult,
 } from './localFrameExtractor';
 
@@ -105,7 +108,8 @@ export async function buildContactSheet(
   timestamps: number[],
   repetitionsSummary: Array<{ start_sec?: number; end_sec?: number; valley_sec?: number; start_time?: number; end_time?: number }>,
   exerciseFamily: string,
-  hasPrimaryPerson?: boolean[]
+  hasPrimaryPerson?: boolean[],
+  capturedFrames?: CapturedVideoFrame[]
 ): Promise<ContactSheetResult> {
   let customWindow: [number, number] | null = null;
   if (exerciseFamily === 'hip_thrust' && repetitionsSummary.length >= 1 && timestamps.length > 2) {
@@ -140,6 +144,9 @@ export async function buildContactSheet(
     customWindow,
     hasPrimaryPerson
   );
+  if (capturedFrames && capturedFrames.length > 0) {
+    return extractContactSheet4x3FromBuffer(capturedFrames, timestamps, tileIndices, 1024, 0.78);
+  }
   return extractContactSheet4x3(videoUrl, timestamps, tileIndices, 1024, 0.78);
 }
 
@@ -271,12 +278,73 @@ export function renderGridWithSeeds(
   ctx.restore();
 }
 
-export async function extractTightCroppedGridFrame(
-  videoUrl: string,
+export async function extractTightCroppedGridFrameFromBuffer(
+  capturedFrames: CapturedVideoFrame[],
   absTimestampSec: number,
   frame: PoseLandmarkFrame | undefined,
   exerciseFamily: string = 'general'
 ): Promise<TightGridFrameResult> {
+  const bufFrame = lookupCapturedFrameForTimestamp(capturedFrames, absTimestampSec);
+  if (!bufFrame) {
+    throw new Error('No hay fotograma en buffer WebCodecs para extraer recorte.');
+  }
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error('Error cargando fotograma del buffer WebCodecs.'));
+    im.src = bufFrame.jpegBase64.startsWith('data:')
+      ? bufFrame.jpegBase64
+      : `data:image/jpeg;base64,${bufFrame.jpegBase64}`;
+  });
+
+  const vw = img.naturalWidth || bufFrame.width || 480;
+  const vh = img.naturalHeight || bufFrame.height || 640;
+
+  const cropRect = computeTightCropRect(frame, 0.18);
+  const sx = Math.round(cropRect.x * vw);
+  const sy = Math.round(cropRect.y * vh);
+  const sw = Math.max(64, Math.round(cropRect.w * vw));
+  const sh = Math.max(64, Math.round(cropRect.h * vh));
+
+  const gScale = Math.min(1, 640 / Math.max(sw, sh));
+  const gCanvas = document.createElement('canvas');
+  gCanvas.width = Math.max(120, Math.round(sw * gScale));
+  gCanvas.height = Math.max(120, Math.round(sh * gScale));
+  const gCtx = gCanvas.getContext('2d');
+  if (!gCtx) throw new Error('Canvas 2D no disponible.');
+  gCtx.drawImage(img, sx, sy, sw, sh, 0, 0, gCanvas.width, gCanvas.height);
+
+  let mpWristCrop100: Point2D | null = null;
+  if (frame?.joints.wrist && frame.joints.wrist.score >= 0.55) {
+    mpWristCrop100 = mapOrig1000ToCrop100(
+      { x: frame.joints.wrist.x * 1000, y: frame.joints.wrist.y * 1000 },
+      cropRect
+    );
+  }
+
+  renderGridWithSeeds(gCanvas, gCtx, frame, cropRect, exerciseFamily);
+  const gridBase64 = gCanvas.toDataURL('image/jpeg', 0.80).split(',')[1] || '';
+
+  return {
+    cleanHdBase64: bufFrame.jpegBase64,
+    gridBase64,
+    cropRect,
+    mpWristCrop100,
+    imgW: vw,
+    imgH: vh,
+  };
+}
+
+export async function extractTightCroppedGridFrame(
+  videoUrl: string,
+  absTimestampSec: number,
+  frame: PoseLandmarkFrame | undefined,
+  exerciseFamily: string = 'general',
+  capturedFrames?: CapturedVideoFrame[]
+): Promise<TightGridFrameResult> {
+  if (capturedFrames && capturedFrames.length > 0) {
+    return extractTightCroppedGridFrameFromBuffer(capturedFrames, absTimestampSec, frame, exerciseFamily);
+  }
   const video = await new Promise<HTMLVideoElement>((resolve, reject) => {
     const v = document.createElement('video');
     v.muted = true;

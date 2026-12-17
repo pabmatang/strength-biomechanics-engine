@@ -4,10 +4,90 @@
  *  2. Extracts 2 clean HD frames (<=720px long side, JPEG 0.85) for VLM Technique Analysis & UI cards.
  */
 
+import type { CapturedVideoFrame } from './localPoseEngine';
+
 export interface ContactSheetResult {
   contactSheetBase64: string;
   tileFrameIndices: number[];
   tileTimestampsSec: number[];
+}
+
+export function lookupCapturedFrameForTimestamp(
+  capturedFrames: CapturedVideoFrame[],
+  targetAbsSec: number
+): CapturedVideoFrame | null {
+  if (!capturedFrames || capturedFrames.length === 0) return null;
+  let best = capturedFrames[0];
+  let bestDiff = Math.abs(best.timestampSec - targetAbsSec);
+  for (let i = 1; i < capturedFrames.length; i++) {
+    const d = Math.abs(capturedFrames[i].timestampSec - targetAbsSec);
+    if (d < bestDiff) {
+      bestDiff = d;
+      best = capturedFrames[i];
+    }
+  }
+  return best;
+}
+
+export async function extractContactSheet4x3FromBuffer(
+  capturedFrames: CapturedVideoFrame[],
+  timestamps: number[],
+  tileFrameIndices: number[],
+  targetWidth: number = 1024,
+  jpegQuality: number = 0.78
+): Promise<ContactSheetResult> {
+  const first = capturedFrames[0];
+  const vw = first?.width || 480;
+  const vh = first?.height || 640;
+  const cellW = Math.floor(targetWidth / 4);
+  const cellH = Math.max(48, Math.round((cellW * vh) / Math.max(1, vw)));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cellW * 4;
+  canvas.height = cellH * 3;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D no disponible.');
+
+  const mappedTimes = computeContactSheetTimestamps(timestamps, tileFrameIndices);
+  const tileTimestampsSec: number[] = [];
+
+  const loadImage = (b64: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('Frame buffer JPEG inválido.'));
+      im.src = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
+    });
+
+  for (let i = 0; i < 12; i++) {
+    const entry = mappedTimes[i] ?? { frameIdx: 0, absSec: timestamps[0] || 0, relSec: 0 };
+    tileTimestampsSec.push(Number(entry.relSec.toFixed(2)));
+    const bufFrame = lookupCapturedFrameForTimestamp(capturedFrames, entry.absSec);
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const x = col * cellW;
+    const y = row * cellH;
+
+    if (bufFrame) {
+      const im = await loadImage(bufFrame.jpegBase64);
+      ctx.drawImage(im, x, y, cellW, cellH);
+    }
+
+    const label = `#${i} ${entry.relSec.toFixed(1)}s`;
+    ctx.font = 'bold 14px monospace';
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+    ctx.fillRect(x + 4, y + 4, tw + 12, 22);
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 4, y + 4, tw + 12, 22);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillText(label, x + 10, y + 20);
+  }
+
+  const dataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
+  const contactSheetBase64 = dataUrl.split(',')[1] || '';
+  return { contactSheetBase64, tileFrameIndices, tileTimestampsSec };
 }
 
 function seekVideoForFrame(video: HTMLVideoElement, targetSec: number): Promise<void> {

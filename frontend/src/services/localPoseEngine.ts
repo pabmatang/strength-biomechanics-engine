@@ -19,9 +19,18 @@ export interface LocalPoseRunOptions {
   signal?: AbortSignal;
 }
 
+export interface CapturedVideoFrame {
+  frameIdx: number;
+  timestampSec: number;
+  jpegBase64: string;
+  width: number;
+  height: number;
+}
+
 export interface LocalPoseRunOutput {
   frames: PoseLandmarkFrame[];
   hasPrimaryPerson: boolean[];
+  capturedFrames: CapturedVideoFrame[];
   lockedSide: 'left' | 'right';
   delegateUsed: 'GPU' | 'CPU';
   poseLatencyMs: number;
@@ -113,6 +122,38 @@ export function evaluatePersonDetectionHeight(
   if (!detections || detections.length === 0) return false;
   const threshold = minHeightRatio * Math.max(1, frameDrawHeight);
   return detections.some((d) => Number(d?.boundingBox?.height ?? 0) >= threshold);
+}
+
+export async function detectPersonInImageBase64(
+  jpegBase64: string,
+  minHeightRatio: number = 0.22
+): Promise<boolean> {
+  const detObj = await getObjectDetector();
+  if (!detObj?.instance || !jpegBase64) return true;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('Image load error'));
+      im.src = jpegBase64.startsWith('data:') ? jpegBase64 : `data:image/jpeg;base64,${jpegBase64}`;
+    });
+    const lb = computeSquareLetterbox(img.naturalWidth || 480, img.naturalHeight || 640, SQUARE_SIZE);
+    const canvas = document.createElement('canvas');
+    canvas.width = SQUARE_SIZE;
+    canvas.height = SQUARE_SIZE;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return true;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, SQUARE_SIZE, SQUARE_SIZE);
+    ctx.drawImage(img, lb.padX, lb.padY, lb.drawW, lb.drawH);
+
+    const detTsMs = lastMonotonicDetTsMs + 500;
+    lastMonotonicDetTsMs = detTsMs;
+    const detRes = detObj.instance.detectForVideo(canvas, detTsMs);
+    return evaluatePersonDetectionHeight(detRes?.detections, lb.drawH, minHeightRatio);
+  } catch {
+    return true;
+  }
 }
 
 export function interpolatePrimaryPersonMask(
@@ -308,7 +349,7 @@ async function runSequentialWebCodecsPass(params: {
   targetFps: number;
   onProgress?: (stage: string, pct: number) => void;
   signal?: AbortSignal;
-}): Promise<{ samples: RawPoseSample[]; hasPrimaryPerson: boolean[] } | null> {
+}): Promise<{ samples: RawPoseSample[]; hasPrimaryPerson: boolean[]; capturedFrames: CapturedVideoFrame[] } | null> {
   if (typeof VideoDecoder !== 'function' || typeof EncodedVideoChunk !== 'function') {
     return null;
   }
@@ -375,6 +416,12 @@ async function runSequentialWebCodecsPass(params: {
     const ctx = sqCanvas.getContext('2d', { alpha: false });
     if (!ctx) return null;
 
+    const hdScale = Math.min(1, 720 / Math.max(outW, outH));
+    const hdCanvas = document.createElement('canvas');
+    hdCanvas.width = Math.max(64, Math.round(outW * hdScale));
+    hdCanvas.height = Math.max(64, Math.round(outH * hdScale));
+    const hdCtx = hdCanvas.getContext('2d', { alpha: false });
+
     const effStart = Math.max(0, trimStart);
     const trackDur = videoTrack.duration && videoTrack.timescale ? videoTrack.duration / videoTrack.timescale : trimEnd;
     const effEnd = Math.max(effStart + 0.2, Math.min(trackDur, trimEnd, effStart + 60));
@@ -385,6 +432,7 @@ async function runSequentialWebCodecsPass(params: {
     let prevTorsoCx: number | null = null;
     const samples: RawPoseSample[] = [];
     const sampledDetections: Array<{ idx: number; hasPerson: boolean }> = [];
+    const capturedFrames: CapturedVideoFrame[] = [];
 
     decoder = new VideoDecoder({
       output: (frame) => {
@@ -405,13 +453,38 @@ async function runSequentialWebCodecsPass(params: {
             const tsMs = lastMonotonicVideoTsMs + Math.max(33, Math.round(1000 / targetFps));
             lastMonotonicVideoTsMs = tsMs;
             const res = landmarker.detectForVideo(sqCanvas, tsMs);
-            const built = buildSampleFromLandmarks(res?.landmarks?.[0], tsUs / 1_000_000, lb, prevTorsoCx);
+            const tSec = tsUs / 1_000_000;
+            const built = buildSampleFromLandmarks(res?.landmarks?.[0], tSec, lb, prevTorsoCx);
             prevTorsoCx = built.nextTorsoCx;
             const curIdx = samples.length;
             samples.push(built.sample);
 
-            if (objectDetector && curIdx % 4 === 0) {
-              const detTsMs = lastMonotonicDetTsMs + 500;
+            // Capture exact decoded frame at ~4 fps (every 2nd frame) into lightweight HD JPEG buffer
+            if (hdCtx && curIdx % 2 === 0) {
+              hdCtx.fillStyle = '#000000';
+              hdCtx.fillRect(0, 0, hdCanvas.width, hdCanvas.height);
+              hdCtx.save();
+              hdCtx.translate(hdCanvas.width / 2, hdCanvas.height / 2);
+              hdCtx.rotate((rotationDeg * Math.PI) / 180);
+              const hdw = rotationDeg === 90 || rotationDeg === 270 ? hdCanvas.height : hdCanvas.width;
+              const hdh = rotationDeg === 90 || rotationDeg === 270 ? hdCanvas.width : hdCanvas.height;
+              hdCtx.drawImage(frame, -hdw / 2, -hdh / 2, hdw, hdh);
+              hdCtx.restore();
+              const jpegBase64 = hdCanvas.toDataURL('image/jpeg', 0.82).split(',')[1] || '';
+              if (jpegBase64.length > 100) {
+                capturedFrames.push({
+                  frameIdx: curIdx,
+                  timestampSec: tSec,
+                  jpegBase64,
+                  width: hdCanvas.width,
+                  height: hdCanvas.height,
+                });
+              }
+            }
+
+            // Run ObjectDetector at 1 fps (every 8th frame at 8 fps) to keep local_pose_s <= 5s
+            if (objectDetector && curIdx % 8 === 0) {
+              const detTsMs = lastMonotonicDetTsMs + 1000;
               lastMonotonicDetTsMs = detTsMs;
               try {
                 const detRes = objectDetector.detectForVideo(sqCanvas, detTsMs);
@@ -481,7 +554,7 @@ async function runSequentialWebCodecsPass(params: {
     for (let i = 0; i < samples.length; i++) {
       samples[i].personPresent = samples[i].personPresent && hasPrimaryPerson[i];
     }
-    return { samples, hasPrimaryPerson };
+    return { samples, hasPrimaryPerson, capturedFrames };
   } catch {
     try {
       decoder?.close();
@@ -526,7 +599,7 @@ async function runSeekFallbackPass(params: {
   fallbackFps: number;
   onProgress?: (stage: string, pct: number) => void;
   signal?: AbortSignal;
-}): Promise<{ samples: RawPoseSample[]; hasPrimaryPerson: boolean[] }> {
+}): Promise<{ samples: RawPoseSample[]; hasPrimaryPerson: boolean[]; capturedFrames: CapturedVideoFrame[] }> {
   const { videoUrl, landmarker, objectDetector, trimStart, trimEnd, fallbackFps, onProgress, signal } = params;
   const video = await new Promise<HTMLVideoElement>((resolve, reject) => {
     const v = document.createElement('video');
@@ -567,8 +640,15 @@ async function runSeekFallbackPass(params: {
     const ctx = sqCanvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('No se pudo inicializar el canvas 256x256.');
 
+    const hdScale = Math.min(1, 720 / Math.max(vw, vh));
+    const hdCanvas = document.createElement('canvas');
+    hdCanvas.width = Math.max(64, Math.round(vw * hdScale));
+    hdCanvas.height = Math.max(64, Math.round(vh * hdScale));
+    const hdCtx = hdCanvas.getContext('2d', { alpha: false });
+
     const rawSamples: RawPoseSample[] = [];
     const sampledDetections: Array<{ idx: number; hasPerson: boolean }> = [];
+    const capturedFrames: CapturedVideoFrame[] = [];
     let prevTorsoCx: number | null = null;
 
     for (let i = 0; i < totalSamples; i++) {
@@ -588,8 +668,22 @@ async function runSeekFallbackPass(params: {
       prevTorsoCx = built.nextTorsoCx;
       rawSamples.push(built.sample);
 
-      if (objectDetector && i % 3 === 0) {
-        const detTsMs = lastMonotonicDetTsMs + 500;
+      if (hdCtx && i % 2 === 0) {
+        hdCtx.drawImage(video, 0, 0, hdCanvas.width, hdCanvas.height);
+        const jpegBase64 = hdCanvas.toDataURL('image/jpeg', 0.82).split(',')[1] || '';
+        if (jpegBase64.length > 100) {
+          capturedFrames.push({
+            frameIdx: i,
+            timestampSec: tSec,
+            jpegBase64,
+            width: hdCanvas.width,
+            height: hdCanvas.height,
+          });
+        }
+      }
+
+      if (objectDetector && i % 6 === 0) {
+        const detTsMs = lastMonotonicDetTsMs + 1000;
         lastMonotonicDetTsMs = detTsMs;
         try {
           const detRes = objectDetector.detectForVideo(sqCanvas, detTsMs);
@@ -613,7 +707,7 @@ async function runSeekFallbackPass(params: {
     for (let i = 0; i < rawSamples.length; i++) {
       rawSamples[i].personPresent = rawSamples[i].personPresent && hasPrimaryPerson[i];
     }
-    return { samples: rawSamples, hasPrimaryPerson };
+    return { samples: rawSamples, hasPrimaryPerson, capturedFrames };
   } finally {
     video.src = '';
   }
@@ -638,7 +732,7 @@ export async function runLocalPoseExtraction(options: LocalPoseRunOptions): Prom
   ]);
   const objectDetector = detObj?.instance ?? null;
 
-  let passResult: { samples: RawPoseSample[]; hasPrimaryPerson: boolean[] } | null = null;
+  let passResult: { samples: RawPoseSample[]; hasPrimaryPerson: boolean[]; capturedFrames: CapturedVideoFrame[] } | null = null;
   let decoderMode: 'webcodecs_8fps' | 'seek_6fps' = 'webcodecs_8fps';
 
   try {
@@ -691,6 +785,7 @@ export async function runLocalPoseExtraction(options: LocalPoseRunOptions): Prom
   return {
     frames,
     hasPrimaryPerson,
+    capturedFrames: passResult.capturedFrames,
     lockedSide,
     delegateUsed,
     poseLatencyMs: Math.round(performance.now() - tStart),
