@@ -217,4 +217,61 @@ describe('localRepCounter (Schmitt Trigger + Scientific VBT)', () => {
     expect(res.totalReps).toBe(4);
     expect(res.repetitionsSummary[0].verdict.dominant_joint).toBe('Cadera');
   });
+
+  it('counts 8 reps on 9:16 Hip Thrust with small 0.055 Δhip_y and 0.30 hip visibility (belt occlusion)', () => {
+    const fps = 15;
+    const frames: PoseLandmarkFrame[] = [];
+    let t = 0;
+
+    // 9:16 portrait video: horizontal torso length ~ 0.19 (bodyScale ~ 0.19),
+    // hip_y oscillates only 0.055 (0.585 -> 0.530 -> 0.585) ~ 0.29 * bodyScale,
+    // hip score = 0.30 (belt occlusion), femur tilts opening hip angle from ~115° to ~168°.
+    for (let r = 0; r < 8; r++) {
+      const nHalf = Math.round(0.9 * fps);
+      for (let i = 0; i < nHalf; i++) {
+        const p = i / nHalf;
+        const hipY = 0.585 - 0.055 * p;
+        const kneeY = 0.54 - 0.01 * p;
+        frames.push({
+          timeSec: t,
+          personPresent: true,
+          lockedSide: 'right',
+          bbox: { minX: 0.20, minY: 0.35, maxX: 0.85, maxY: 0.72 },
+          joints: {
+            shoulder: { x: 0.30, y: 0.50, score: 0.90 },
+            elbow: { x: 0.34, y: 0.55, score: 0.85 },
+            wrist: { x: 0.40, y: 0.55, score: 0.85 },
+            hip: { x: 0.48, y: hipY, score: 0.30 },
+            knee: { x: 0.68, y: kneeY, score: 0.92 },
+            ankle: { x: 0.70, y: 0.70, score: 0.92 },
+          },
+        });
+        t += 1 / fps;
+      }
+      for (let i = 0; i < nHalf; i++) {
+        const p = i / nHalf;
+        const hipY = 0.530 + 0.055 * p;
+        const kneeY = 0.53 + 0.01 * p;
+        frames.push({
+          timeSec: t,
+          personPresent: true,
+          lockedSide: 'right',
+          bbox: { minX: 0.20, minY: 0.35, maxX: 0.85, maxY: 0.72 },
+          joints: {
+            shoulder: { x: 0.30, y: 0.50, score: 0.90 },
+            elbow: { x: 0.34, y: 0.55, score: 0.85 },
+            wrist: { x: 0.40, y: 0.55, score: 0.85 },
+            hip: { x: 0.48, y: hipY, score: 0.30 },
+            knee: { x: 0.68, y: kneeY, score: 0.92 },
+            ankle: { x: 0.70, y: 0.70, score: 0.92 },
+          },
+        });
+        t += 1 / fps;
+      }
+    }
+
+    const res = computeLocalKinematicsAndVbt(frames, 'machine_hip_thrust', 'Hip Thrust en Máquina');
+    expect(res.family).toBe('hip_thrust');
+    expect(res.totalReps).toBe(8);
+  });
 });

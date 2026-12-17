@@ -28,6 +28,7 @@ export interface ResistanceCurveEditorProps {
   height?: number;
   readOnly?: boolean;
   preferInitial?: boolean;
+  hideHeader?: boolean;
 }
 
 const PRESETS: { label: string; weights: CurveWeights; peak: 'stretched' | 'mid' | 'shortened' | 'uniform' }[] = [
@@ -47,7 +48,8 @@ export const ResistanceCurveEditor: React.FC<ResistanceCurveEditorProps> = ({
   onWeightsChange,
   height = 95,
   readOnly = false,
-  preferInitial = false
+  preferInitial = false,
+  hideHeader = false
 }) => {
   const [isSuperUser, setIsSuperUser] = useState(() => isSuperUserMode());
   const [copied, setCopied] = useState(false);
@@ -201,6 +203,7 @@ export const ResistanceCurveEditor: React.FC<ResistanceCurveEditorProps> = ({
   return (
     <div className="space-y-2 select-none">
       {/* Top Header / Status */}
+      {!hideHeader && (
       <div className="flex items-center justify-between text-xs">
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="font-bold text-cyan-400 flex items-center gap-1 text-[11px]">
@@ -224,6 +227,7 @@ export const ResistanceCurveEditor: React.FC<ResistanceCurveEditorProps> = ({
           {Math.round(weights.stretch * 100)}% · {Math.round(weights.mid * 100)}% · {Math.round(weights.shortened * 100)}%
         </span>
       </div>
+      )}
 
       {/* Interactive SVG Canvas */}
       <div

@@ -18,6 +18,10 @@ const {
 vi.mock('../services/localPoseEngine', () => ({
   runLocalPoseExtraction: mockRunLocalPoseExtraction,
   detectPersonInImageBase64: mockDetectPersonInImage,
+  detectPersonBBoxInImageBase64: async (b64: string) => ({
+    detected: await mockDetectPersonInImage(b64),
+    bbox: null,
+  }),
 }));
 
 vi.mock('../services/visualAgentCanvas', async () => {
@@ -35,9 +39,11 @@ vi.mock('../services/visualAgentCanvas', async () => {
 import {
   classifyEquipmentType,
   computeMomentArm2dApplicable,
+  computeRecommendedPulleyResistanceProfile,
   containsEmptySceneKeywords,
   enforceLateralRaisePhaseSeparation,
   enforceMinimumPhaseSeparation,
+  mergeVerifiedVlmOverlay1000,
   runHybridVideoAnalysis,
 } from '../services/videoAnalysisClient';
 
@@ -1099,5 +1105,64 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     const sepFixed = enforceMinimumPhaseSeparation(sepFrames, timestamps, 0, 1, 0, 4, 0.45);
     expect(sepFixed.corrected).toBe(true);
     expect(Math.abs(timestamps[sepFixed.peakIdx] - timestamps[sepFixed.stretchIdx])).toBeGreaterThanOrEqual(0.45);
+  });
+
+  it('rejects hip/knee outside personBBox, avoids false empty-scene on respaldo with athlete present, and auto-selects Estiramiento for cable_pulley when d_stretch > d_peak * 1.25', () => {
+    const frameWithFloorOutlier: PoseLandmarkFrame = {
+      timeSec: 1.0,
+      personPresent: true,
+      lockedSide: 'right',
+      joints: {
+        shoulder: { x: 0.35, y: 0.45, score: 0.90 },
+        elbow: { x: 0.40, y: 0.50, score: 0.85 },
+        wrist: { x: 0.45, y: 0.50, score: 0.85 },
+        hip: { x: 0.48, y: 0.92, score: 0.88 }, // Outlier on the floor below yMax=0.65!
+        knee: { x: 0.65, y: 0.95, score: 0.88 }, // Outlier on the floor below yMax=0.65!
+        ankle: { x: 0.68, y: 0.62, score: 0.90 },
+      },
+    };
+    const vlmAnchors = {
+      load_point: { x: 480, y: 500 },
+      shoulder_joint: { x: 350, y: 450 },
+      hip_joint: { x: 480, y: 520 },
+      knee_joint: { x: 650, y: 540 },
+      ankle_joint: { x: 680, y: 620 },
+    };
+    const personBBox = { xMin: 0.25, yMin: 0.35, xMax: 0.78, yMax: 0.65 };
+
+    const overlay = mergeVerifiedVlmOverlay1000(frameWithFloorOutlier, vlmAnchors, false, personBBox);
+    expect(overlay.hip[1]).toBe(520);
+    expect(overlay.knee[1]).toBe(540);
+    expect(overlay.hip[1]).toBeLessThanOrEqual(700);
+    expect(overlay.knee[1]).toBeLessThanOrEqual(700);
+
+    expect(
+      containsEmptySceneKeywords('Atleta apoyado en el respaldo de la máquina de hip thrust')
+    ).toBe(false);
+
+    expect(
+      computeRecommendedPulleyResistanceProfile({
+        equipmentType: 'cable_pulley',
+        momentArmApplicable: true,
+        dStretchPx: 260,
+        dPeakPx: 140,
+      })
+    ).toBe('stretched');
+    expect(
+      computeRecommendedPulleyResistanceProfile({
+        equipmentType: 'cable_pulley',
+        momentArmApplicable: true,
+        dStretchPx: 120,
+        dPeakPx: 220,
+      })
+    ).toBe('shortened');
+    expect(
+      computeRecommendedPulleyResistanceProfile({
+        equipmentType: 'cable_pulley',
+        momentArmApplicable: true,
+        dStretchPx: 180,
+        dPeakPx: 170,
+      })
+    ).toBe('mid');
   });
 });

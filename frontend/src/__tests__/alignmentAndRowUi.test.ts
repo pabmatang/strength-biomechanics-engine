@@ -509,4 +509,60 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
     );
     expect(modalSource).not.toContain('Progresión de Velocidad Concéntrica');
   });
+
+  it('AlignmentInspectModal pills match angle_arcs degrees exactly and ResistanceCurveEditor with hideHeader does not duplicate header or percentages', () => {
+    const htFrame: AlignmentFrame = {
+      id: 'contraction',
+      title: '2. Bloqueo',
+      phase_label: '2. Bloqueo',
+      frame_idx: 22,
+      timestamp_sec: 14.2,
+      snapshot_b64: 'ZmFrZQ==',
+      img_w: 720,
+      img_h: 1280,
+      frame_valid: true,
+      joint_overlay: {
+        shoulder: [300, 480],
+        hip: [480, 520],
+        knee: [660, 530],
+        ankle: [680, 740],
+      },
+      angle_arcs: [
+        { id: 'hip', label: 'Cadera', degrees: 176, a: 'shoulder', vertex: 'hip', b: 'knee', color: '#F59E0B' },
+        { id: 'knee', label: 'Rodilla', degrees: 92, a: 'hip', vertex: 'knee', b: 'ankle', color: '#34D399' },
+      ],
+      status: 'optimal',
+      angles: { hip: 176, knee: 92 },
+      clinical_note: 'Tibia vertical en bloqueo (~92°).',
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: htFrame,
+        cardTitle: '2. Bloqueo',
+        exerciseType: 'hip_thrust',
+        cameraPlane: 'lateral',
+        isHipThrust: true,
+        onClose: () => {},
+      })
+    );
+    expect(html).toContain('Ángulo de cadera: 176°');
+    expect(html).toContain('Ángulo de rodilla: 92°');
+    expect(html).toContain('>176°</text>');
+    expect(html).toContain('>92°</text>');
+
+    const curveNoHeaderHtml = renderToStaticMarkup(
+      React.createElement(ResistanceCurveEditor, {
+        targetId: 'cable_kickback',
+        targetName: 'Patada de Glúteo en Polea',
+        initialWeights: { stretch: 0.55, mid: 0.30, shortened: 0.15 },
+        initialPeakZone: 'stretched',
+        initialLabel: 'Descendente · Pico en Estiramiento',
+        preferInitial: true,
+        hideHeader: true,
+      })
+    );
+    expect(curveNoHeaderHtml).not.toContain('Curva de Resistencia');
+    expect(curveNoHeaderHtml).not.toContain('55% · 30% · 15%');
+  });
 });

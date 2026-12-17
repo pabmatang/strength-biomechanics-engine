@@ -23,7 +23,12 @@ import {
   resolveExerciseFamily,
   type PoseLandmarkFrame,
 } from './localRepCounter';
-import { detectPersonInImageBase64, runLocalPoseExtraction } from './localPoseEngine';
+import {
+  detectPersonBBoxInImageBase64,
+  detectPersonInImageBase64,
+  runLocalPoseExtraction,
+  type PersonBBox,
+} from './localPoseEngine';
 import {
   buildContactSheet,
   extractTightCroppedGridFrame,
@@ -278,7 +283,7 @@ export function computeMomentArm2dApplicable(
 
 export function containsEmptySceneKeywords(text: string | null | undefined): boolean {
   if (!text) return false;
-  return /vac[ií]o|vac[ií]a|toalla|respaldo|asiento\s*vac[ií]o|sin\s*atleta|nadie|\baire\b|\bempty\b|\btowel\b/i.test(
+  return /\b(asiento\s*vac[ií]o|banco\s*vac[ií]o|m[aá]quina\s*vac[ií]a|sin\s*atleta|sin\s*persona|no\s*hay\s*(persona|atleta|nadie)|nadie\s*(en\s*el|entrenando)|empty\s*bench|empty\s*seat|no\s*athlete)\b/i.test(
     text
   );
 }
@@ -324,13 +329,62 @@ export function resolveFrameValidity(
   return vlmUsed && Object.keys(overlay1000).length >= 2;
 }
 
+export interface PersonBBoxNorm {
+  xMin: number;
+  yMin: number;
+  xMax: number;
+  yMax: number;
+}
+
+export function isPointInsidePersonBBox(
+  ptNorm1000: Point2D,
+  bbox: PersonBBoxNorm,
+  tolerance: number = 0.05
+): boolean {
+  const nx = ptNorm1000.x / 1000;
+  const ny = ptNorm1000.y / 1000;
+  return (
+    nx >= bbox.xMin - tolerance &&
+    nx <= bbox.xMax + tolerance &&
+    ny >= bbox.yMin - tolerance &&
+    ny <= bbox.yMax + tolerance
+  );
+}
+
+export function clampPointToPersonBBox1000(
+  ptNorm1000: Point2D,
+  bbox: PersonBBoxNorm,
+  tolerance: number = 0.05
+): Point2D {
+  const minX = Math.max(0, (bbox.xMin - tolerance) * 1000);
+  const maxX = Math.min(1000, (bbox.xMax + tolerance) * 1000);
+  const minY = Math.max(0, (bbox.yMin - tolerance) * 1000);
+  const maxY = Math.min(1000, (bbox.yMax + tolerance) * 1000);
+  return {
+    x: Number(Math.max(minX, Math.min(maxX, ptNorm1000.x)).toFixed(2)),
+    y: Number(Math.max(minY, Math.min(maxY, ptNorm1000.y)).toFixed(2)),
+  };
+}
+
 export function mergeVerifiedVlmOverlay1000(
   frame: PoseLandmarkFrame | undefined,
   leverAnchors: LeverAnchorsData | null,
-  isUpperBody: boolean
+  isUpperBody: boolean,
+  personBBox?: PersonBBoxNorm | null
 ): Record<string, [number, number]> {
   const out: Record<string, [number, number]> = {};
   const j = frame?.joints;
+  const effectiveBBox: PersonBBoxNorm | null =
+    personBBox ??
+    (frame?.bbox
+      ? {
+          xMin: frame.bbox.minX,
+          yMin: frame.bbox.minY,
+          xMax: frame.bbox.maxX,
+          yMax: frame.bbox.maxY,
+        }
+      : null);
+
   const vlmMap: Record<string, Point2D | null | undefined> = {
     shoulder: leverAnchors?.shoulder_joint,
     elbow: leverAnchors?.elbow_joint,
@@ -345,13 +399,45 @@ export function mergeVerifiedVlmOverlay1000(
 
   for (const k of keys) {
     const mp = j?.[k];
-    if (mp && mp.score >= 0.45) {
-      out[k] = [clamp1000(mp.x * 1000), clamp1000(mp.y * 1000)];
-    } else if (vlmMap[k]) {
-      out[k] = [clamp1000(vlmMap[k]!.x), clamp1000(vlmMap[k]!.y)];
-    } else if (mp && mp.score >= 0.25) {
-      out[k] = [clamp1000(mp.x * 1000), clamp1000(mp.y * 1000)];
+    const mpPt: Point2D | null = mp ? { x: clamp1000(mp.x * 1000), y: clamp1000(mp.y * 1000) } : null;
+    const mpInBBox =
+      mpPt && (!effectiveBBox || isPointInsidePersonBBox(mpPt, effectiveBBox, 0.05));
+    const vlmPt = vlmMap[k]
+      ? { x: clamp1000(vlmMap[k]!.x), y: clamp1000(vlmMap[k]!.y) }
+      : null;
+    const vlmInBBox =
+      vlmPt && (!effectiveBBox || isPointInsidePersonBBox(vlmPt, effectiveBBox, 0.05));
+
+    let chosen: Point2D | null = null;
+    if (mpPt && (mp?.score ?? 0) >= 0.45 && mpInBBox) {
+      chosen = mpPt;
+    } else if (vlmPt && vlmInBBox) {
+      chosen = vlmPt;
+    } else if (vlmPt) {
+      chosen = effectiveBBox ? clampPointToPersonBBox1000(vlmPt, effectiveBBox, 0.05) : vlmPt;
+    } else if (mpPt && (mp?.score ?? 0) >= 0.25) {
+      chosen = effectiveBBox ? clampPointToPersonBBox1000(mpPt, effectiveBBox, 0.05) : mpPt;
     }
+    if (chosen) {
+      out[k] = [chosen.x, chosen.y];
+    }
+  }
+
+  if (leverAnchors) {
+    const syncKey = (k: 'shoulder' | 'elbow' | 'wrist' | 'hip' | 'knee' | 'ankle', target: keyof LeverAnchorsData) => {
+      if (out[k]) {
+        (leverAnchors as unknown as Record<string, unknown>)[target] = {
+          x: out[k][0],
+          y: out[k][1],
+        };
+      }
+    };
+    syncKey('shoulder', 'shoulder_joint');
+    syncKey('elbow', 'elbow_joint');
+    syncKey('wrist', 'wrist_joint');
+    syncKey('hip', 'hip_joint');
+    syncKey('knee', 'knee_joint');
+    syncKey('ankle', 'ankle_joint');
   }
   return out;
 }
@@ -722,6 +808,7 @@ export function computeQualitativeMomentArmLabel(
   label: string;
   primaryFoot: Point2D | null;
   secondaryFoot: Point2D | null;
+  dMainJointPx: number;
 } {
   const imgW = anchors1000.img_w ?? 1000;
   const imgH = anchors1000.img_h ?? 1000;
@@ -758,7 +845,28 @@ export function computeQualitativeMomentArmLabel(
     label: metrics.qualitativeLabel,
     primaryFoot: metrics.primaryFootNorm1000,
     secondaryFoot: metrics.secondaryFootNorm1000,
+    dMainJointPx:
+      exerciseFamily === 'isolation_elbow' ? metrics.dSecondaryPx : metrics.dPrimaryPx,
   };
+}
+
+export function computeRecommendedPulleyResistanceProfile(params: {
+  equipmentType: EquipmentCategory;
+  momentArmApplicable: boolean;
+  dStretchPx?: number | null;
+  dPeakPx?: number | null;
+}): 'stretched' | 'mid' | 'shortened' | null {
+  if (params.equipmentType !== 'cable_pulley' || !params.momentArmApplicable) {
+    return null;
+  }
+  const ds = params.dStretchPx;
+  const dp = params.dPeakPx;
+  if (ds === null || ds === undefined || dp === null || dp === undefined) {
+    return null;
+  }
+  if (ds > dp * 1.25) return 'stretched';
+  if (dp > ds * 1.25) return 'shortened';
+  return 'mid';
 }
 
 function remapAnchors100ToOrig1000(
@@ -1434,11 +1542,29 @@ export async function runHybridVideoAnalysis(
       ),
     ]);
 
+    const detectBBoxSafe = async (
+      b64: string
+    ): Promise<{ detected: boolean; bbox: PersonBBox | null }> => {
+      try {
+        if (typeof detectPersonBBoxInImageBase64 === 'function') {
+          return await detectPersonBBoxInImageBase64(b64, 0.22);
+        }
+      } catch {
+        // Fallback when partial test mock only stubs detectPersonInImageBase64
+      }
+      const detected = await detectPersonInImageBase64(b64, 0.22);
+      return { detected, bbox: null };
+    };
+
     // Final-JPEG ObjectDetector barrier (2 inferences, <40ms) on the exact images sent to VLM & UI
-    let [stretchPersonDetected, peakPersonDetected] = await Promise.all([
-      detectPersonInImageBase64(stretchVisual.cleanHdBase64, 0.22),
-      detectPersonInImageBase64(peakVisual.cleanHdBase64, 0.22),
+    let [stretchDet, peakDet] = await Promise.all([
+      detectBBoxSafe(stretchVisual.cleanHdBase64),
+      detectBBoxSafe(peakVisual.cleanHdBase64),
     ]);
+    let stretchPersonDetected = stretchDet.detected;
+    let peakPersonDetected = peakDet.detected;
+    let stretchPersonBBox: PersonBBox | null = stretchDet.bbox;
+    let peakPersonBBox: PersonBBox | null = peakDet.bbox;
 
     if (!stretchPersonDetected && poseOutput.capturedFrames && poseOutput.capturedFrames.length > 0) {
       const altIdx = findNearestReliableFrameIdx(
@@ -1455,13 +1581,14 @@ export async function runHybridVideoAnalysis(
           exerciseFamily,
           poseOutput.capturedFrames
         );
-        const ok = await detectPersonInImageBase64(candVisual.cleanHdBase64, 0.22);
-        if (ok) {
+        const detOk = await detectBBoxSafe(candVisual.cleanHdBase64);
+        if (detOk.detected) {
           stretchIdx = altIdx;
           stretchAbsSec = timestamps[stretchIdx] ?? t0;
           stretchTimeSec = Math.max(0, stretchAbsSec - t0);
           stretchVisual = candVisual;
           stretchPersonDetected = true;
+          stretchPersonBBox = detOk.bbox;
         }
       }
     }
@@ -1480,13 +1607,14 @@ export async function runHybridVideoAnalysis(
           exerciseFamily,
           poseOutput.capturedFrames
         );
-        const ok = await detectPersonInImageBase64(candVisual.cleanHdBase64, 0.22);
-        if (ok) {
+        const detOk = await detectBBoxSafe(candVisual.cleanHdBase64);
+        if (detOk.detected) {
           peakIdx = altIdx;
           peakAbsSec = timestamps[peakIdx] ?? t0 + duration * 0.5;
           peakTimeSec = Math.max(0, peakAbsSec - t0);
           peakVisual = candVisual;
           peakPersonDetected = true;
+          peakPersonBBox = detOk.bbox;
         }
       }
     }
@@ -1877,12 +2005,14 @@ export async function runHybridVideoAnalysis(
     const rawStretchOverlay1000 = mergeVerifiedVlmOverlay1000(
       frames[stretchIdx],
       stretchLeverAnchors,
-      isUpperBody
+      isUpperBody,
+      stretchPersonBBox
     );
     const rawPeakOverlay1000 = mergeVerifiedVlmOverlay1000(
       frames[peakIdx],
       peakLeverAnchors,
-      isUpperBody
+      isUpperBody,
+      peakPersonBBox
     );
 
     const vlmStretchValid =
@@ -1975,6 +2105,12 @@ export async function runHybridVideoAnalysis(
       exerciseFamily,
       cameraView
     );
+    const recommendedResistanceProfile = computeRecommendedPulleyResistanceProfile({
+      equipmentType,
+      momentArmApplicable,
+      dStretchPx: stretchQual?.dMainJointPx ?? null,
+      dPeakPx: peakQual?.dMainJointPx ?? null,
+    });
     const rawAlignmentImpact = sanitizeSpanishClinicalText(
       techniqueResult?.alignment_stimulus_impact || ''
     );
@@ -2171,6 +2307,7 @@ export async function runHybridVideoAnalysis(
       analysis_quality: 'ok',
       person_present_ratio: Number((kin.personPresentPct / 100).toFixed(2)),
       moment_arm_applicable: momentArmApplicable,
+      recommended_resistance_profile: recommendedResistanceProfile,
       repetitions_summary: kin.repetitionsSummary,
       snapshot_stretch_b64: stretchVisual.cleanHdBase64,
       snapshot_peak_b64: peakVisual.cleanHdBase64,

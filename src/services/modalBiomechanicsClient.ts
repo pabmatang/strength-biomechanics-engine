@@ -436,6 +436,7 @@ export interface BiomechanicsAnalysisResponse {
   joints_peak?: Record<string, [number, number]>;
   alignment_frames?: AlignmentFrame[];
   moment_arm_applicable?: boolean;
+  recommended_resistance_profile?: 'stretched' | 'mid' | 'shortened' | null;
   analysis_quality?: 'ok' | 'partial' | 'insufficient' | string;
   quality_reason?: string | null;
   person_present_ratio?: number;

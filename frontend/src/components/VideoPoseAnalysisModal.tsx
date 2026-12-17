@@ -1437,6 +1437,9 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
   const [agentFeedbackSaved, setAgentFeedbackSaved] = useState<boolean>(false);
   const hasAttemptedTranscodeRef = useRef<boolean>(false);
   const [analysisData, setAnalysisData] = useState<BiomechanicsAnalysisResponse | null>(null);
+  useEffect(() => {
+    setSelectedResistancePresetKey(null);
+  }, [selectedExerciseId, analysisData?.recommended_resistance_profile]);
   const [currentFrame, setCurrentFrame] = useState<BiomechanicsFrame | null>(null);
 
   // Smooth asymptotic progress while waiting synchronously for Cerebrium GPU response
@@ -5082,8 +5085,10 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                             description: 'Máxima tensión al final del recorrido en contracción máxima.',
                           },
                         ];
-                        const chosenPreset = selectedResistancePresetKey
-                          ? presets.find((p) => p.key === selectedResistancePresetKey) || null
+                        const effectivePresetKey =
+                          selectedResistancePresetKey ?? analysisData?.recommended_resistance_profile ?? null;
+                        const chosenPreset = effectivePresetKey
+                          ? presets.find((p) => p.key === effectivePresetKey) || null
                           : null;
                         const effWeights = chosenPreset ? chosenPreset.weights : activeProfile.curveWeights;
                         const effPeakZone = chosenPreset ? chosenPreset.key : activeProfile.peakZone;
@@ -5132,13 +5137,14 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                               })}
                             </div>
                             <ResistanceCurveEditor
-                              key={`${profileTargetId}-${selectedResistancePresetKey || 'default'}`}
+                              key={`${profileTargetId}-${effectivePresetKey || 'default'}`}
                               targetId={profileTargetId}
                               targetName={profileTargetName}
                               initialWeights={effWeights}
                               initialPeakZone={effPeakZone}
                               initialLabel={effLabel}
-                              preferInitial={Boolean(selectedResistancePresetKey)}
+                              preferInitial={Boolean(effectivePresetKey)}
+                              hideHeader
                               height={85}
                               onWeightsChange={(newW, newLabel) => {
                                 if (newLabel) setCustomTensionProfile(newLabel);

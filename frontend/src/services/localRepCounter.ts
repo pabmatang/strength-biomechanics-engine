@@ -157,7 +157,8 @@ export function detectRepsSchmittTrigger(
   timestamps: number[],
   fps: number,
   personPresent: boolean[],
-  minAmpFloor: number = 0.025
+  minAmpFloor: number = 0.025,
+  thresholds?: { lowThresh?: number; highThresh?: number }
 ): { reps: DetectedRepWindow[]; peakTimesSec: number[]; valleyTimesSec: number[]; normScale: number } {
   const n = smoothed.length;
   if (n < 7 || timestamps.length !== n) {
@@ -182,8 +183,8 @@ export function detectRepsSchmittTrigger(
 
   const normSeg = smoothed.map((v) => Math.max(0, Math.min(1.5, (v - p5) / Math.max(1e-6, normScale))));
 
-  const LOW_THRESH = 0.35;
-  const HIGH_THRESH = 0.65;
+  const LOW_THRESH = thresholds?.lowThresh ?? 0.35;
+  const HIGH_THRESH = thresholds?.highThresh ?? 0.65;
 
   type Extremum = { idx: number; kind: 'peak' | 'valley'; val: number };
   const extrema: Extremum[] = [];
@@ -448,7 +449,11 @@ export function computeLocalKinematicsAndVbt(
   const t0 = timestamps[0] ?? 0;
   const durationSec = n > 1 ? Math.max(0.1, timestamps[n - 1] - t0) : 0;
   const fps = n > 1 ? (n - 1) / durationSec : 15;
-  const personPresent = frames.map((f) => f.personPresent);
+  const personPresent = frames.map((f) =>
+    family === 'hip_thrust'
+      ? f.personPresent || ((f.joints.hip.score ?? 0) >= 0.25 && (f.joints.shoulder.score ?? 0) >= 0.25)
+      : f.personPresent
+  );
   const presentCount = personPresent.filter(Boolean).length;
   const personPresentPct = n > 0 ? Math.round((presentCount / n) * 1000) / 10 : 0;
 
@@ -458,6 +463,8 @@ export function computeLocalKinematicsAndVbt(
   let kneeAngles = frames.map((f) => computeAngleDeg(f.joints.hip, f.joints.knee, f.joints.ankle));
 
   let rawSignal: number[];
+  let customMinAmpFloor = 0.025;
+  let customThresholds: { lowThresh?: number; highThresh?: number } | undefined;
   if (family === 'glute_kickback') {
     const hasLeft = frames.some((f) => f.allJoints?.left_ankle && f.allJoints?.left_hip);
     const hasRight = frames.some((f) => f.allJoints?.right_ankle && f.allJoints?.right_hip);
@@ -529,7 +536,41 @@ export function computeLocalKinematicsAndVbt(
     }
     const standH = Math.max(0.20, akY[minShIdx] - shY[minShIdx]);
     rawSignal = shY.map((y) => -(y / standH));
-  } else if (family === 'hip_thrust' || family === 'squat') {
+  } else if (family === 'hip_thrust') {
+    const torsoLens: number[] = [];
+    const bboxHeights: number[] = [];
+    const activeHipYs: number[] = [];
+    const activeHipAngs: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (!personPresent[i]) continue;
+      const f = frames[i];
+      const tl = Math.hypot(f.joints.shoulder.x - f.joints.hip.x, f.joints.shoulder.y - f.joints.hip.y);
+      if (tl > 0.04) torsoLens.push(tl);
+      if (f.bbox) {
+        const bh = f.bbox.maxY - f.bbox.minY;
+        if (bh > 0.05) bboxHeights.push(bh);
+      }
+      activeHipYs.push(hipYVec[i]);
+      activeHipAngs.push(hipAngles[i]);
+    }
+    torsoLens.sort((a, b) => a - b);
+    bboxHeights.sort((a, b) => a - b);
+    const medTorso = torsoLens.length > 0 ? torsoLens[Math.floor(torsoLens.length / 2)] : 0;
+    const medBBox = bboxHeights.length > 0 ? bboxHeights[Math.floor(bboxHeights.length / 2)] : 0;
+    const bodyScale = Math.max(0.08, medTorso || (medBBox > 0 ? 0.5 * medBBox : 0.20));
+
+    const deltaHipY =
+      activeHipYs.length >= 2 ? Math.max(...activeHipYs) - Math.min(...activeHipYs) : 0;
+    const deltaHipAngle =
+      activeHipAngs.length >= 2 ? Math.max(...activeHipAngs) - Math.min(...activeHipAngs) : 0;
+    const meetsPhysicalFloor = deltaHipY >= 0.14 * bodyScale || deltaHipAngle >= 18;
+
+    rawSignal = frames.map(
+      (_, i) => 0.65 * -(hipYVec[i] / bodyScale) + 0.35 * (hipAngles[i] / 60.0)
+    );
+    customMinAmpFloor = meetsPhysicalFloor ? 0.04 : 999;
+    customThresholds = { lowThresh: 0.30, highThresh: 0.65 };
+  } else if (family === 'squat') {
     rawSignal = hipYVec.map((y) => -y);
   } else if (family === 'pull' || family === 'isolation_elbow') {
     // Contraction (smaller elbow angle) = peak
@@ -543,7 +584,20 @@ export function computeLocalKinematicsAndVbt(
   }
 
   let smoothed = smoothSignal1d(rawSignal, fps, personPresent);
-  let { reps } = detectRepsSchmittTrigger(smoothed, timestamps, fps, personPresent);
+  let { reps } = detectRepsSchmittTrigger(
+    smoothed,
+    timestamps,
+    fps,
+    personPresent,
+    customMinAmpFloor,
+    customThresholds
+  );
+  if (family === 'hip_thrust') {
+    reps = reps.filter((r) => {
+      const dur = r.endSec - r.startSec;
+      return dur >= 0.8 && dur <= 8.0;
+    });
+  }
 
   // Horizontal seated presses (e.g. Hammer Strength Bench Press) move forward rather than vertically;
   // fall back to elbow extension angle when vertical wrist-shoulder signal finds < 2 reps.

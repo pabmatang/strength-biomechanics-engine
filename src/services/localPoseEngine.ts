@@ -156,12 +156,19 @@ export function evaluatePersonDetectionHeight(
   return detections.some((d) => Number(d?.boundingBox?.height ?? 0) >= threshold);
 }
 
-export async function detectPersonInImageBase64(
+export interface PersonBBox {
+  xMin: number;
+  yMin: number;
+  xMax: number;
+  yMax: number;
+}
+
+export async function detectPersonBBoxInImageBase64(
   jpegBase64: string,
   minHeightRatio: number = 0.22
-): Promise<boolean> {
+): Promise<{ detected: boolean; bbox: PersonBBox | null }> {
   const detObj = await getObjectDetector();
-  if (!detObj?.instance || !jpegBase64) return true;
+  if (!detObj?.instance || !jpegBase64) return { detected: true, bbox: null };
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const im = new Image();
@@ -174,7 +181,7 @@ export async function detectPersonInImageBase64(
     canvas.width = SQUARE_SIZE;
     canvas.height = SQUARE_SIZE;
     const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) return true;
+    if (!ctx) return { detected: true, bbox: null };
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, SQUARE_SIZE, SQUARE_SIZE);
     ctx.drawImage(img, lb.padX, lb.padY, lb.drawW, lb.drawH);
@@ -182,10 +189,43 @@ export async function detectPersonInImageBase64(
     const detTsMs = lastMonotonicDetTsMs + 500;
     lastMonotonicDetTsMs = detTsMs;
     const detRes = detObj.instance.detectForVideo(canvas, detTsMs);
-    return evaluatePersonDetectionHeight(detRes?.detections, lb.drawH, minHeightRatio);
+    const detections = detRes?.detections as Array<{ boundingBox?: { originX?: number; originY?: number; width?: number; height?: number } }> | undefined;
+    const detected = evaluatePersonDetectionHeight(detections, lb.drawH, minHeightRatio);
+    if (!detected || !detections || detections.length === 0) {
+      return { detected, bbox: null };
+    }
+    const threshold = minHeightRatio * Math.max(1, lb.drawH);
+    const best = detections
+      .filter((d) => Number(d?.boundingBox?.height ?? 0) >= threshold)
+      .sort((a, b) => Number(b?.boundingBox?.height ?? 0) - Number(a?.boundingBox?.height ?? 0))[0];
+    const bb = best?.boundingBox;
+    if (!bb) return { detected, bbox: null };
+    const tl = unpadSquareLandmark(Number(bb.originX ?? 0) / SQUARE_SIZE, Number(bb.originY ?? 0) / SQUARE_SIZE, lb);
+    const br = unpadSquareLandmark(
+      (Number(bb.originX ?? 0) + Number(bb.width ?? 0)) / SQUARE_SIZE,
+      (Number(bb.originY ?? 0) + Number(bb.height ?? 0)) / SQUARE_SIZE,
+      lb
+    );
+    return {
+      detected: true,
+      bbox: {
+        xMin: Math.max(0, Math.min(1, tl.x)),
+        yMin: Math.max(0, Math.min(1, tl.y)),
+        xMax: Math.max(0, Math.min(1, br.x)),
+        yMax: Math.max(0, Math.min(1, br.y)),
+      },
+    };
   } catch {
-    return true;
+    return { detected: true, bbox: null };
   }
+}
+
+export async function detectPersonInImageBase64(
+  jpegBase64: string,
+  minHeightRatio: number = 0.22
+): Promise<boolean> {
+  const res = await detectPersonBBoxInImageBase64(jpegBase64, minHeightRatio);
+  return res.detected;
 }
 
 export function interpolatePrimaryPersonMask(
