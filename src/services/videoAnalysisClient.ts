@@ -122,6 +122,7 @@ export interface TechniqueAuditApiResponse {
     }>;
     moment_arm_applicable: boolean;
     moment_arm_assessment?: string;
+    alignment_stimulus_impact?: string;
     limiting_factor_reason?: string;
     actionable_adjustments?: string[];
   };
@@ -371,7 +372,114 @@ export function sanitizeSpanishClinicalText(text: string): string {
     .replace(/\bFull extension achieved\b/gi, 'Extensión completa lograda')
     .replace(/\bGood alignment\b/gi, 'Buena alineación')
     .replace(/\bFull lockout\b/gi, 'Bloqueo completo')
+    .replace(/retenci[oó]n escapular/gi, 'retracción escapular')
     .trim();
+}
+
+export function enforceLateralRaisePhaseSeparation(
+  frames: PoseLandmarkFrame[],
+  stretchIdx: number,
+  peakIdx: number,
+  startIdx: number,
+  endIdx: number
+): { stretchIdx: number; peakIdx: number; corrected: boolean } {
+  if (!frames.length) return { stretchIdx, peakIdx, corrected: false };
+  const sElbowY = frames[stretchIdx]?.joints.elbow.y ?? 0;
+  const pElbowY = frames[peakIdx]?.joints.elbow.y ?? 0;
+  if (Math.abs(sElbowY - pElbowY) >= 0.06 && sElbowY > pElbowY) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+
+  const collectReliable = (from: number, to: number) => {
+    const out: number[] = [];
+    const lo = Math.max(0, from);
+    const hi = Math.min(frames.length - 1, to);
+    for (let i = lo; i <= hi; i++) {
+      const f = frames[i];
+      if (f && f.personPresent && (f.joints.elbow.score ?? 0) >= 0.45) {
+        out.push(i);
+      }
+    }
+    return out;
+  };
+
+  let pool = collectReliable(startIdx, endIdx);
+  if (pool.length < 2) {
+    pool = collectReliable(0, frames.length - 1);
+  }
+  if (pool.length < 2) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+
+  let bestStretch = pool[0];
+  let bestPeak = pool[0];
+  for (const idx of pool) {
+    const ey = frames[idx].joints.elbow.y;
+    if (ey > frames[bestStretch].joints.elbow.y) bestStretch = idx;
+    if (ey < frames[bestPeak].joints.elbow.y) bestPeak = idx;
+  }
+  if (bestStretch === bestPeak) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+  return { stretchIdx: bestStretch, peakIdx: bestPeak, corrected: true };
+}
+
+export function enforceMinimumPhaseSeparation(
+  frames: PoseLandmarkFrame[],
+  timestamps: number[],
+  stretchIdx: number,
+  peakIdx: number,
+  startIdx: number,
+  endIdx: number,
+  minSepSec = 0.45
+): { stretchIdx: number; peakIdx: number; corrected: boolean } {
+  if (frames.length < 2 || timestamps.length < 2) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+  const lo = Math.max(0, Math.min(startIdx, frames.length - 1));
+  const hi = Math.max(lo, Math.min(endIdx, frames.length - 1));
+  const repSpan = Math.abs((timestamps[hi] ?? 0) - (timestamps[lo] ?? 0));
+  const totalSpan = Math.abs(
+    (timestamps[timestamps.length - 1] ?? 0) - (timestamps[0] ?? 0)
+  );
+  if (repSpan > 0 && repSpan < 0.9 && totalSpan < 0.9) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+  if (repSpan > 0 && repSpan < 0.9) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+
+  const sTime = timestamps[stretchIdx] ?? 0;
+  const pTime = timestamps[peakIdx] ?? 0;
+  if (Math.abs(pTime - sTime) >= minSepSec) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+
+  const pickBest = (from: number, to: number): number | null => {
+    let bestMeeting: number | null = null;
+    let bestMeetingDist = -1;
+    let bestAny: number | null = null;
+    let bestAnyDist = -1;
+    for (let i = Math.max(0, from); i <= Math.min(frames.length - 1, to); i++) {
+      if (i === stretchIdx || !frames[i]?.personPresent) continue;
+      const dist = Math.abs((timestamps[i] ?? 0) - sTime);
+      if (dist >= minSepSec && dist > bestMeetingDist) {
+        bestMeeting = i;
+        bestMeetingDist = dist;
+      }
+      if (dist > bestAnyDist) {
+        bestAny = i;
+        bestAnyDist = dist;
+      }
+    }
+    return bestMeeting ?? bestAny;
+  };
+
+  const cand = pickBest(lo, hi) ?? pickBest(0, frames.length - 1);
+  if (cand === null || cand === stretchIdx) {
+    return { stretchIdx, peakIdx, corrected: false };
+  }
+  return { stretchIdx, peakIdx: cand, corrected: true };
 }
 
 export function enforcePushPhaseOrder<TStretch, TPeak>(params: {
@@ -1054,6 +1162,9 @@ export async function runHybridVideoAnalysis(
     const isTricepsIso = /tricep|tr[ií]ceps|pushdown|skull_crusher|franc[eé]s/i.test(
       `${config.exerciseType} ${config.exerciseName || ''}`
     );
+    const isLateralRaiseExercise = /lateral_raise|elevaci[oó]n lateral|elevaciones laterales/i.test(
+      `${config.exerciseType} ${config.exerciseName || ''}`
+    );
     let defaultStretchIdx = 0;
     let defaultPeakIdx = Math.max(0, Math.floor(frames.length / 2));
     let medRepStartIdx = 0;
@@ -1228,6 +1339,30 @@ export async function runHybridVideoAnalysis(
         vlmError = err instanceof Error ? err.message : String(err);
       }
     }
+
+    if (isLateralRaiseExercise) {
+      const latGuard = enforceLateralRaisePhaseSeparation(
+        frames,
+        stretchIdx,
+        peakIdx,
+        medRepStartIdx,
+        medRepEndIdx
+      );
+      stretchIdx = latGuard.stretchIdx;
+      peakIdx = latGuard.peakIdx;
+    }
+
+    const sepGuard = enforceMinimumPhaseSeparation(
+      frames,
+      timestamps,
+      stretchIdx,
+      peakIdx,
+      medRepStartIdx,
+      medRepEndIdx,
+      0.45
+    );
+    stretchIdx = sepGuard.stretchIdx;
+    peakIdx = sepGuard.peakIdx;
 
     if (!sceneValid && kin.totalReps < 2) {
       const totalSec = (performance.now() - tStart) / 1000;
@@ -1833,13 +1968,18 @@ export async function runHybridVideoAnalysis(
       exerciseFamily,
       cameraView
     );
-    const alignmentImpact = sanitizeSpanishClinicalText(
-      techniqueResult?.limiting_factor_reason ||
-        techniqueResult?.moment_arm_assessment ||
-        (equipmentType === 'guided_machine'
-          ? 'Tu alineación en máquina determina el reparto de tensión entre el músculo principal y los sinergistas.'
-          : '')
+    const rawAlignmentImpact = sanitizeSpanishClinicalText(
+      techniqueResult?.alignment_stimulus_impact || ''
     );
+    const rawLimitingReason = sanitizeSpanishClinicalText(
+      techniqueResult?.limiting_factor_reason ||
+        'Evaluado según palancas articulares y ejecución en el rango de movimiento.'
+    );
+    const alignmentImpact =
+      rawAlignmentImpact &&
+      rawAlignmentImpact.toLowerCase() !== rawLimitingReason.toLowerCase()
+        ? rawAlignmentImpact
+        : '';
 
     const primaryMuscle = techniqueResult?.primary_muscle || config.targetMuscle;
     const primL = primaryMuscle.trim().toLowerCase();

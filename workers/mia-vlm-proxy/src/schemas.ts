@@ -200,6 +200,7 @@ export const TechniqueAuditSchema = z.object({
     .string()
     .optional()
     .default('Limitado por tensión mecánica en el rango efectivo.'),
+  alignment_stimulus_impact: z.string().optional().default(''),
   actionable_adjustments: z.array(z.string()).catch([]),
 });
 
@@ -222,6 +223,7 @@ export function sanitizeSpanishClinicalText(text: string): string {
   if (!text) return text;
   return text
     .replace(/alcoh[oó]licamente/gi, 'anatómicamente')
+    .replace(/retenci[oó]n escapular/gi, 'retracción escapular')
     .replace(/\bGood humeral alignment\b/gi, 'Buena alineación humeral')
     .replace(/\bFull extension achieved\b/gi, 'Extensión completa lograda')
     .replace(/\bGood alignment\b/gi, 'Buena alineación')
@@ -562,8 +564,13 @@ export function applyClinicalRulesPostProcess(
     primMuscle = 'Tríceps Braquial';
   } else if (isLateralRaise) {
     primMuscle = 'Deltoides Lateral';
-    if (!syns.some((s) => /trapecio/i.test(s.muscle_name))) {
-      syns.push({ muscle_name: 'Trapecio Superior', effective_set_credit: 0.35 });
+    syns = [
+      { muscle_name: 'Trapecio (Fibras Superiores)', effective_set_credit: 0.35 },
+      { muscle_name: 'Estabilizadores del Hombro', effective_set_credit: 0.25 },
+    ];
+    if (!/deltoides lateral/i.test(limReason)) {
+      limReason =
+        'Abducción lateral del húmero contra resistencia: máxima demanda mecánica en Deltoides Lateral.';
     }
   }
 
@@ -580,6 +587,7 @@ export function applyClinicalRulesPostProcess(
     row_grip_profile: rowGripProfile,
     t_bar_grip: tBarGrip,
     limiting_factor_reason: sanitizeSpanishClinicalText(limReason),
+    alignment_stimulus_impact: sanitizeSpanishClinicalText(parsed.alignment_stimulus_impact || ''),
     moment_arm_assessment: sanitizeSpanishClinicalText(parsed.moment_arm_assessment || ''),
     actionable_adjustments: (parsed.actionable_adjustments || []).map(sanitizeSpanishClinicalText),
     cues: (parsed.cues || []).map((c) => ({

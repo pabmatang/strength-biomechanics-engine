@@ -69,7 +69,7 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
     );
   const isLowerBodyInspect =
     !isUpperBodyInspect &&
-    /romanian_deadlift|deadlift|peso_muerto|rdl|hip_thrust|glute_bridge|squat|sentadilla|leg_press|prensa|leg_extension|leg_curl|curl_femoral|back_extension|glute|lunge|zancada/i.test(
+    /romanian_deadlift|deadlift|peso_muerto|rdl|hip_thrust|glute_bridge|squat|sentadilla|leg_press|prensa|leg_extension|leg_curl|curl_femoral|back_extension|glute|lunge|zancada|hip_abduction|standing_abductor|seated_abductor|hip_adduction|adductor|abductor/i.test(
       exerciseType || ''
     );
   const rawOverlay = frame.joint_overlay || {};
@@ -344,14 +344,18 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
               <span className="text-slate-400 font-medium">Alineación articular</span>
               <span
                 className={`font-bold ${
-                  frame.status === 'risk'
+                  frame.frame_valid === false
+                    ? 'text-amber-300'
+                    : frame.status === 'risk'
                     ? 'text-rose-300'
                     : frame.status === 'caution'
                     ? 'text-amber-300'
                     : 'text-emerald-300'
                 }`}
               >
-                {frame.status === 'risk'
+                {frame.frame_valid === false
+                  ? 'No evaluable'
+                  : frame.status === 'risk'
                   ? 'Desalineación detectada · Corregir'
                   : frame.status === 'caution'
                   ? 'Alineación mejorable'
@@ -359,20 +363,22 @@ export const AlignmentInspectModal: React.FC<AlignmentInspectModalProps> = ({
               </span>
             </div>
 
-            <div className="p-3 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1.5">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
-                Diagnóstico biomecánico
-              </span>
-              {frame.clinical_note ? (
-                <p className="text-xs text-slate-200 leading-relaxed">{frame.clinical_note}</p>
-              ) : (
-                (frame.notes || []).map((note, idx) => (
-                  <p key={idx} className="text-xs text-slate-200 leading-relaxed">
-                    • {note}
-                  </p>
-                ))
-              )}
-            </div>
+            {frame.frame_valid !== false && (
+              <div className="p-3 rounded-2xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400 block">
+                  Diagnóstico biomecánico
+                </span>
+                {frame.clinical_note ? (
+                  <p className="text-xs text-slate-200 leading-relaxed">{frame.clinical_note}</p>
+                ) : (
+                  (frame.notes || []).map((note, idx) => (
+                    <p key={idx} className="text-xs text-slate-200 leading-relaxed">
+                      • {note}
+                    </p>
+                  ))
+                )}
+              </div>
+            )}
           </div>
 
           <button

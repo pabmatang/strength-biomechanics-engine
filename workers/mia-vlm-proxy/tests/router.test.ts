@@ -651,4 +651,80 @@ describe('TechniqueAuditSchema spatial ordering & clinical rules', () => {
     expect(calledModels.some((u) => u.includes('gemini-3.6-flash'))).toBe(false);
     expect(res2.fallbackChainErrors.some((e) => e.includes('60s cooldown'))).toBe(true);
   });
+
+  it('supports alignment_stimulus_impact, fixes retención escapular, anchors lateral_raise, and configures fast auditor generationConfig on Gemini 3', async () => {
+    expect(sanitizeSpanishClinicalText('Mantener retención escapular controlada.')).toBe(
+      'Mantener retracción escapular controlada.'
+    );
+
+    const latRaise = applyClinicalRulesPostProcess(
+      makeBaseTechniqueAudit({
+        alignment_stimulus_impact:
+          'Los codos alineados en el plano escapular mantienen la carga en el deltoides lateral.',
+        primary_muscle: 'Deltoides Posterior',
+        synergists: [
+          { muscle_name: 'Infraespinoso', effective_set_credit: 0.4 },
+          { muscle_name: 'Deltoides Posterior', effective_set_credit: 0.35 },
+        ],
+      }),
+      'lateral_raise',
+      'Delts Machine'
+    );
+    expect(latRaise.primary_muscle).toBe('Deltoides Lateral');
+    expect(latRaise.alignment_stimulus_impact).toContain('plano escapular');
+    expect(latRaise.synergists.some((s) => s.muscle_name === 'Trapecio (Fibras Superiores)')).toBe(true);
+    expect(latRaise.synergists.some((s) => s.muscle_name === 'Estabilizadores del Hombro')).toBe(true);
+    expect(latRaise.synergists.some((s) => /Posterior|Infraespinoso/i.test(s.muscle_name))).toBe(false);
+
+    let capturedBody: any = null;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      capturedBody = init?.body ? JSON.parse(String(init.body)) : null;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      stretch_literal_scene: 'Atleta entrenando.',
+                      peak_literal_scene: 'Atleta entrenando.',
+                      under_stretch_markers: 'Hombro real.',
+                      under_peak_markers: 'Hombro real.',
+                      athlete_clearly_performing_stretch: true,
+                      athlete_clearly_performing_peak: true,
+                      phases_distinct_and_correct: true,
+                      joints_on_real_anatomy: true,
+                      all_accurate: true,
+                      correction_note: '',
+                      stretch_corrections: {},
+                      peak_corrections: {},
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const env: RouterEnv = {
+      GEMINI_API_KEY: 'test-gemini',
+      AUDITOR_GEMINI_MODELS: 'gemini-3.5-flash-lite',
+    };
+
+    await callVlmWithFallback({
+      env,
+      prompt: 'Audit',
+      imagesBase64: ['A'.repeat(64)],
+      schema: VerifyAnchorsSchema,
+      role: 'auditor',
+    });
+
+    expect(capturedBody?.generationConfig?.maxOutputTokens).toBe(512);
+    expect(capturedBody?.generationConfig?.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
 });

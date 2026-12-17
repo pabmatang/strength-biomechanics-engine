@@ -82,36 +82,68 @@ const SQUARE_SIZE = 256;
 
 let cachedLandmarker: { instance: any; delegate: 'GPU' | 'CPU' } | null = null;
 let cachedObjectDetector: { instance: any; delegate: 'GPU' | 'CPU' } | null = null;
+let visionTasksPromise: Promise<any> | null = null;
+let landmarkerPromise: Promise<{ instance: any; delegate: 'GPU' | 'CPU' }> | null = null;
+let objectDetectorPromise: Promise<{ instance: any; delegate: 'GPU' | 'CPU' } | null> | null = null;
 let lastMonotonicVideoTsMs = 0;
 let lastMonotonicDetTsMs = 0;
 
-async function getObjectDetector(): Promise<{ instance: any; delegate: 'GPU' | 'CPU' } | null> {
-  if (cachedObjectDetector) return cachedObjectDetector;
-  try {
-    const { FilesetResolver, ObjectDetector } = await import('@mediapipe/tasks-vision');
-    const vision = await FilesetResolver.forVisionTasks(DEFAULT_WASM_ROOT);
-    for (const delegate of ['GPU', 'CPU'] as const) {
-      try {
-        const instance = await ObjectDetector.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath: DEFAULT_DETECTOR_MODEL,
-            delegate,
-          },
-          runningMode: 'VIDEO',
-          scoreThreshold: 0.55,
-          categoryAllowlist: ['person'],
-          maxResults: 5,
-        });
-        cachedObjectDetector = { instance, delegate };
-        return cachedObjectDetector;
-      } catch {
-        // Try next delegate (GPU -> CPU)
-      }
-    }
-  } catch {
-    // Graceful fallback if ObjectDetector unavailable
+export function resetLocalDetectorSingletonsForTests(): void {
+  cachedLandmarker = null;
+  cachedObjectDetector = null;
+  visionTasksPromise = null;
+  landmarkerPromise = null;
+  objectDetectorPromise = null;
+}
+
+async function getVisionTasks(): Promise<any> {
+  if (!visionTasksPromise) {
+    visionTasksPromise = (async () => {
+      const { FilesetResolver } = await import('@mediapipe/tasks-vision');
+      return FilesetResolver.forVisionTasks(DEFAULT_WASM_ROOT);
+    })().catch((err) => {
+      visionTasksPromise = null;
+      throw err;
+    });
   }
-  return null;
+  return visionTasksPromise;
+}
+
+export async function getObjectDetector(): Promise<{ instance: any; delegate: 'GPU' | 'CPU' } | null> {
+  if (cachedObjectDetector) return cachedObjectDetector;
+  if (!objectDetectorPromise) {
+    objectDetectorPromise = (async () => {
+      try {
+        const [{ ObjectDetector }, vision] = await Promise.all([
+          import('@mediapipe/tasks-vision'),
+          getVisionTasks(),
+        ]);
+        for (const delegate of ['GPU', 'CPU'] as const) {
+          try {
+            const instance = await ObjectDetector.createFromOptions(vision, {
+              baseOptions: {
+                modelAssetPath: DEFAULT_DETECTOR_MODEL,
+                delegate,
+              },
+              runningMode: 'VIDEO',
+              scoreThreshold: 0.55,
+              categoryAllowlist: ['person'],
+              maxResults: 5,
+            });
+            cachedObjectDetector = { instance, delegate };
+            return cachedObjectDetector;
+          } catch {
+            // Try next delegate (GPU -> CPU)
+          }
+        }
+      } catch {
+        // Graceful fallback if ObjectDetector unavailable
+      }
+      objectDetectorPromise = null;
+      return null;
+    })();
+  }
+  return objectDetectorPromise;
 }
 
 export function evaluatePersonDetectionHeight(
@@ -178,32 +210,41 @@ export function interpolatePrimaryPersonMask(
   return out;
 }
 
-async function getPoseLandmarker(): Promise<{ instance: any; delegate: 'GPU' | 'CPU' }> {
+export async function getPoseLandmarker(): Promise<{ instance: any; delegate: 'GPU' | 'CPU' }> {
   if (cachedLandmarker) return cachedLandmarker;
+  if (!landmarkerPromise) {
+    landmarkerPromise = (async () => {
+      const [{ PoseLandmarker }, vision] = await Promise.all([
+        import('@mediapipe/tasks-vision'),
+        getVisionTasks(),
+      ]);
 
-  const { FilesetResolver, PoseLandmarker } = await import('@mediapipe/tasks-vision');
-  const vision = await FilesetResolver.forVisionTasks(DEFAULT_WASM_ROOT);
-
-  for (const delegate of ['GPU', 'CPU'] as const) {
-    try {
-      const instance = await PoseLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: DEFAULT_POSE_MODEL,
-          delegate,
-        },
-        runningMode: 'VIDEO',
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.45,
-        minPosePresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
-      });
-      cachedLandmarker = { instance, delegate };
-      return cachedLandmarker;
-    } catch {
-      // Try next delegate (GPU -> CPU)
-    }
+      for (const delegate of ['GPU', 'CPU'] as const) {
+        try {
+          const instance = await PoseLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: DEFAULT_POSE_MODEL,
+              delegate,
+            },
+            runningMode: 'VIDEO',
+            numPoses: 1,
+            minPoseDetectionConfidence: 0.45,
+            minPosePresenceConfidence: 0.45,
+            minTrackingConfidence: 0.45,
+          });
+          cachedLandmarker = { instance, delegate };
+          return cachedLandmarker;
+        } catch {
+          // Try next delegate (GPU -> CPU)
+        }
+      }
+      throw new Error('No se pudo inicializar MediaPipe PoseLandmarker en GPU ni CPU.');
+    })().catch((err) => {
+      landmarkerPromise = null;
+      throw err;
+    });
   }
-  throw new Error('No se pudo inicializar MediaPipe PoseLandmarker en GPU ni CPU.');
+  return landmarkerPromise;
 }
 
 function toUnpaddedJoint(lm: any | undefined, lb: SquareLetterbox): JointPoint2D {

@@ -5128,22 +5128,25 @@ const VideoPoseAnalysisModalInner: React.FC<VideoPoseAnalysisModalProps> = ({
                         );
                       })()}
 
-                      {/* Impacto de tu Alineación (Camino A: bajo Curva Oficial en máquinas guiadas o si está disponible) */}
-                      {(analysisData?.alignment_impact || analysisData?.equipment_type === 'guided_machine') && (
-                        <div
-                          data-testid="alignment-impact-card"
-                          className="p-3 rounded-xl bg-cyan-950/30 border border-cyan-800/50 space-y-1"
-                        >
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 block">
-                            Impacto de tu Alineación
-                          </span>
-                          <p className="text-[11px] text-slate-200 leading-snug">
-                            {analysisData?.alignment_impact ||
-                              analysisData?.stimulus_and_specificity?.limiting_factor?.reason ||
-                              'Ejecución evaluada sobre la curva oficial de la máquina.'}
-                          </p>
-                        </div>
-                      )}
+                      {/* Impacto de tu Alineación (Camino A: texto propio, nunca duplicar Factor Limitante Principal) */}
+                      {(() => {
+                        const impactText = (analysisData?.alignment_impact || '').trim();
+                        const limitReason = (limiting.reason || '').trim();
+                        if (!impactText || impactText.toLowerCase() === limitReason.toLowerCase()) {
+                          return null;
+                        }
+                        return (
+                          <div
+                            data-testid="alignment-impact-card"
+                            className="p-3 rounded-xl bg-cyan-950/30 border border-cyan-800/50 space-y-1"
+                          >
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 block">
+                              Impacto de tu Alineación
+                            </span>
+                            <p className="text-[11px] text-slate-200 leading-snug">{impactText}</p>
+                          </div>
+                        );
+                      })()}
 
                       {/* Factor Limitante Principal Card */}
                       <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-800/60 space-y-1.5">

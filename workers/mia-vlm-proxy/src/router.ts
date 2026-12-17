@@ -165,7 +165,8 @@ async function callGoogleAiStudio(
   model: string,
   prompt: string,
   imagesBase64: string[],
-  signal: AbortSignal
+  signal: AbortSignal,
+  role: 'fast' | 'auditor' = 'fast'
 ): Promise<{ rawText: string; status: number }> {
   const cleanModel = model.replace(/^models\//, '');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -193,6 +194,10 @@ async function callGoogleAiStudio(
       generationConfig: {
         temperature: 0.1,
         responseMimeType: 'application/json',
+        ...(role === 'auditor' ? { maxOutputTokens: 512 } : {}),
+        ...(role === 'auditor' && cleanModel.includes('gemini-3')
+          ? { thinkingConfig: { thinkingBudget: 0 } }
+          : {}),
       },
     }),
   });
@@ -327,7 +332,8 @@ export async function callVlmWithFallback<T>(options: {
             geminiModel,
             prompt,
             imagesBase64,
-            signal
+            signal,
+            role
           ),
       });
     }

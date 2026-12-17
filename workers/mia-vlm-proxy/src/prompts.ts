@@ -90,7 +90,9 @@ REGLAS DE LECTURA ESPACIAL Y SEMILLAS EN LA CUADRÍCULA [0..100] (OBLIGATORIO):
      * Agarre cerrado/neutro o codos pegados al torso (shoulder_abduction <= 48°, tracción hacia la cadera) -> "row_grip_profile": "close_lat", "primary_muscle": "Dorsal Ancho", synergists: "Espalda Alta (Trapecio y Romboides)", "Deltoides Posterior", "Flexores del Codo (Braquial y Bíceps)" y cues de extensión de hombro (codos hacia atrás y abajo pegados al costado).
      * Agarre abierto/prono o codos separados del torso (shoulder_abduction > 48°, tracción alta hacia el pecho) -> "row_grip_profile": "wide_upper_back", "primary_muscle": "Espalda Alta (Trapecio y Deltoides Posterior)", synergists: "Dorsal Ancho", "Flexores del Codo (Braquial y Bíceps)" y cues de abducción horizontal y retracción escapular.
    - Empujes: detecta agarre estrecho / colapso de antebrazos ("narrow_grip_detected": true) y desplaza carga hacia Tríceps. En press inclinado usa la subregión "Pectoral Mayor (Fibras Claviculares)".
-   - Aislamientos de codo ("biceps_curl", "triceps_extension") y hombro ("lateral_raise"): mantén el foco muscular coherente ("Bíceps Braquial", "Tríceps Braquial", "Deltoides Lateral") y en poleas alinea "force_origin" con la dirección real del cable. En elevaciones laterales en máquina desde plano lateral o trasero ("lateral", "rear_oblique"), trata con cautela la medición de abducción: si el brazo queda tapado o es difícil de medir con exactitud, prioriza un diagnóstico prudente y claro sin forzar lecturas dudosas.
+   - Aislamientos de codo ("biceps_curl", "triceps_extension"): mantén el foco muscular coherente ("Bíceps Braquial", "Tríceps Braquial") y en poleas alinea "force_origin" con la dirección real del cable.
+   - Elevaciones laterales / Delts Machine ("lateral_raise", "Delts Machine"): aunque la cámara grabe desde atrás, evalúa estrictamente la abducción lateral para "Deltoides Lateral" (sinergistas válidos: "Trapecio (Fibras Superiores)" y "Estabilizadores del Hombro"). PROHIBIDO diagnosticarlo como pájaros, deltoides posterior, abducción transversal o infraespinoso.
+   - "alignment_stimulus_impact" (OBLIGATORIO, 1–2 frases en español): explica concretamente cómo la alineación observada del usuario (agarre, trayectoria de codos, estabilidad del torso o posición de rodillas/pies) mantiene el estímulo en el músculo objetivo o lo desvía hacia un sinergista en esta máquina. PROHIBIDO repetir la frase de fatiga o del factor limitante principal.
    - Abductor de cadera ("hip_abduction"): "primary_muscle": "Glúteo Medio" e incluye SIEMPRE "Glúteo Mayor" y "Tensor de la Fascia Lata (TFL)" entre los sinergistas. Si el plano es lateral o lejano y no se ve nítida la pierna activa, indica que el ángulo es orientativo y prioriza el recorrido de la máquina.
    - Material visible: habla de "la barra", "mancuernas" o "máquina" según lo que veas en las fotos.
 
@@ -155,6 +157,7 @@ RESPONDE EXCLUSIVAMENTE CON JSON VÁLIDO EN ESTE ORDEN EXACTO DE CAMPOS:
   "moment_arm_applicable": true,
   "moment_arm_assessment": "Brazo de momento elevado sobre la cadera en estiramiento y mínimo en el bloqueo.",
   "limiting_factor_reason": "Máxima elongación y torque sobre la cadera en el fondo.",
+  "alignment_stimulus_impact": "Mantener la barra pegada a los muslos evita que el torque lumbar disperse el estímulo fuera de la cadera.",
   "actionable_adjustments": ["Conserva la barra pegada al muslo durante toda la bajada."]
 }`;
 }

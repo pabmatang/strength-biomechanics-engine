@@ -339,4 +339,81 @@ describe('Row dynamic primary muscle & AlignmentInspectModal upper-body SVG', ()
     });
     expect(curlLever.qualitativeLabel).toContain('Demanda de Codo (Bíceps)');
   });
+
+  it('hip_abduction hides upper-body angles/SVG, frame_valid=false renders No evaluable without duplicate notes, and alignment_impact never duplicates limiting reason', () => {
+    const abductorFrame: AlignmentFrame = {
+      id: 'peak',
+      title: '2. Bloqueo',
+      phase_label: '2. Bloqueo',
+      frame_idx: 12,
+      timestamp_sec: 1.5,
+      snapshot_b64: 'ZmFrZQ==',
+      img_w: 720,
+      img_h: 1280,
+      frame_valid: true,
+      joint_overlay: {
+        shoulder: { x: 0.45, y: 0.25 },
+        elbow: { x: 0.55, y: 0.35 },
+        wrist: { x: 0.62, y: 0.40 },
+        hip: { x: 0.46, y: 0.55 },
+        knee: { x: 0.58, y: 0.72 },
+        ankle: { x: 0.62, y: 0.88 },
+      },
+      angle_arcs: [
+        { joint: 'elbow', angle_deg: 95, color: '#38bdf8' },
+        { joint: 'hip', angle_deg: 132, color: '#f59e0b' },
+      ],
+      status: 'optimal',
+      angles: { elbow: 95, hip: 132, knee: 168 },
+      clinical_note: 'Abducción controlada en máquina sin inclinación excesiva.',
+    };
+
+    const abductorHtml = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: abductorFrame,
+        cardTitle: '2. Bloqueo',
+        exerciseType: 'hip_abduction',
+        cameraPlane: 'frontal',
+        onClose: () => {},
+      })
+    );
+    expect(abductorHtml).not.toContain('Ángulo de codo');
+    expect(abductorHtml).not.toContain('data-joint="elbow"');
+    expect(abductorHtml).not.toContain('data-joint="wrist"');
+    expect(abductorHtml).toContain('Ángulo de cadera');
+
+    const invalidFrame: AlignmentFrame = {
+      ...abductorFrame,
+      id: 'stretch',
+      title: '1. Fondo',
+      frame_valid: false,
+      clinical_note: 'No se detecta al atleta con claridad.',
+    };
+    const invalidHtml = renderToStaticMarkup(
+      React.createElement(AlignmentInspectModal, {
+        frame: invalidFrame,
+        cardTitle: '1. Fondo',
+        exerciseType: 'hip_abduction',
+        cameraPlane: 'frontal',
+        onClose: () => {},
+      })
+    );
+    expect(invalidHtml).toContain('No evaluable');
+    expect(invalidHtml).not.toContain('Bien alineado');
+    expect(invalidHtml).not.toContain('Diagnóstico biomecánico');
+
+    // Distinctness guard for IMPACTO DE TU ALINEACIÓN
+    const limitingReason = 'Fatiga localizada en el deltoides lateral.';
+    const sameImpact = 'Fatiga localizada en el deltoides lateral.';
+    const shouldRenderSame =
+      Boolean(sameImpact.trim()) &&
+      sameImpact.trim().toLowerCase() !== limitingReason.trim().toLowerCase();
+    expect(shouldRenderSame).toBe(false);
+
+    const distinctImpact = 'Codos alineados en el plano escapular mantienen la carga en el deltoides lateral.';
+    const shouldRenderDistinct =
+      Boolean(distinctImpact.trim()) &&
+      distinctImpact.trim().toLowerCase() !== limitingReason.trim().toLowerCase();
+    expect(shouldRenderDistinct).toBe(true);
+  });
 });

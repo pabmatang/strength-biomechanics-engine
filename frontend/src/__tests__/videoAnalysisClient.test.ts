@@ -36,6 +36,8 @@ import {
   classifyEquipmentType,
   computeMomentArm2dApplicable,
   containsEmptySceneKeywords,
+  enforceLateralRaisePhaseSeparation,
+  enforceMinimumPhaseSeparation,
   runHybridVideoAnalysis,
 } from '../services/videoAnalysisClient';
 
@@ -1063,5 +1065,39 @@ describe('videoAnalysisClient (Universal Visual Agent)', () => {
     expect(res.alignment_frames?.[0]?.snapshot_b64).toBe('VALID_PERSON_JPEG');
     // Reset mockDetectPersonInImage back to true for any subsequent tests
     mockDetectPersonInImage.mockImplementation(async () => true);
+  });
+
+  it('enforceLateralRaisePhaseSeparation fixes collapsed elbow_y phases and enforceMinimumPhaseSeparation guarantees >= 0.45s gap', () => {
+    const mkFrame = (t: number, elbowY: number): PoseLandmarkFrame => ({
+      timeSec: t,
+      personPresent: true,
+      lockedSide: 'right',
+      joints: {
+        shoulder: { x: 0.5, y: 0.3, score: 0.95 },
+        elbow: { x: 0.55, y: elbowY, score: 0.95 },
+        wrist: { x: 0.6, y: elbowY + 0.1, score: 0.95 },
+        hip: { x: 0.5, y: 0.6, score: 0.95 },
+        knee: { x: 0.5, y: 0.8, score: 0.95 },
+        ankle: { x: 0.5, y: 0.95, score: 0.95 },
+      },
+    });
+
+    const latFrames: PoseLandmarkFrame[] = [
+      mkFrame(0.0, 0.52), // arms down -> max elbow.y (stretch)
+      mkFrame(0.5, 0.40),
+      mkFrame(1.0, 0.28), // arms up -> min elbow.y (peak)
+      mkFrame(1.5, 0.50),
+    ];
+
+    const latFixed = enforceLateralRaisePhaseSeparation(latFrames, 0, 0, 0, 3);
+    expect(latFixed.corrected).toBe(true);
+    expect(latFixed.stretchIdx).toBe(0);
+    expect(latFixed.peakIdx).toBe(2);
+
+    const timestamps = [0.0, 0.2, 0.5, 0.9, 1.4];
+    const sepFrames = timestamps.map((t) => mkFrame(t, 0.45));
+    const sepFixed = enforceMinimumPhaseSeparation(sepFrames, timestamps, 0, 1, 0, 4, 0.45);
+    expect(sepFixed.corrected).toBe(true);
+    expect(Math.abs(timestamps[sepFixed.peakIdx] - timestamps[sepFixed.stretchIdx])).toBeGreaterThanOrEqual(0.45);
   });
 });
